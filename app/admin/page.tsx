@@ -1,0 +1,221 @@
+"use client";
+
+import Link from "next/link";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
+import { APP_VERSION } from "../version";
+
+type Prize = { id: string; name: string; count: number; provider: string };
+type Settings = { theme: string; prizes: Prize[]; logo: string; background: string; participantCount: number };
+type DrawResults = Record<string, number[]>;
+type MediaAsset = { id: string; kind: "logo" | "background"; name: string; size: number; url: string };
+const DEFAULTS: Settings = { theme: "璀璨之夜\n年度感恩尾牙", prizes: [{ id: "prize-1", name: "幸運大獎", count: 3, provider: "" }], logo: "", background: "", participantCount: 100 };
+
+function xmlCell(value: string | number, number = false) {
+  const safe = String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return `<Cell><Data ss:Type="${number ? "Number" : "String"}">${safe}</Data></Cell>`;
+}
+
+function normalizeSaved(raw: Record<string, unknown>): Settings {
+  const prizes = Array.isArray(raw.prizes) && raw.prizes.length
+    ? (raw.prizes as Partial<Prize>[]).map((prize, index) => ({ id: prize.id || `prize-${index + 1}`, name: prize.name || "", count: prize.count || 1, provider: prize.provider || "" }))
+    : [{ id: "prize-1", name: typeof raw.prize === "string" ? raw.prize : "幸運大獎", count: typeof raw.count === "number" ? raw.count : 3, provider: "" }];
+  return { theme: typeof raw.theme === "string" ? raw.theme : DEFAULTS.theme, logo: typeof raw.logo === "string" ? raw.logo : "", background: typeof raw.background === "string" ? raw.background : "", participantCount: Math.min(999, Math.max(1, Number(raw.participantCount) || DEFAULTS.participantCount)), prizes };
+}
+
+export default function AdminPage() {
+  const [form, setForm] = useState(DEFAULTS);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const [completedPrizeIds, setCompletedPrizeIds] = useState<string[]>([]);
+  const [drawResults, setDrawResults] = useState<DrawResults>({});
+  const [resetPending, setResetPending] = useState(false);
+  const [resetDone, setResetDone] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+
+  useEffect(() => {
+    const hydrate = window.setTimeout(async () => { try {
+      const session = await fetch("/api/auth/session", { cache: "no-store" });
+      if (!session.ok) { setAuthChecked(true); return; }
+      const sessionData = await session.json() as { username: string };
+      setCurrentUser(sessionData.username);
+      const value = localStorage.getItem("lucky-draw-settings");
+      const completed = localStorage.getItem("year-end-completed-prizes");
+      const savedDrawn = localStorage.getItem("year-end-draw-numbers");
+      const savedResults = localStorage.getItem("year-end-draw-results");
+      const [settingsResponse, assetsResponse] = await Promise.all([fetch("/api/settings", { cache: "no-store" }), fetch("/api/assets", { cache: "no-store" })]);
+      if (assetsResponse.ok) setAssets(((await assetsResponse.json()) as { assets: MediaAsset[] }).assets);
+      const database = await settingsResponse.json() as { settings: Settings; initialized: boolean };
+      const nextForm = database.initialized ? normalizeSaved(database.settings as unknown as Record<string, unknown>) : value ? normalizeSaved(JSON.parse(value)) : DEFAULTS;
+      if (!database.initialized) {
+        await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(nextForm) });
+      }
+      const completedIds: string[] = completed ? JSON.parse(completed) : [];
+      let results: DrawResults = savedResults ? JSON.parse(savedResults) : {};
+      if (!savedResults && savedDrawn && completedIds.length) {
+        const numbers: number[] = JSON.parse(savedDrawn);
+        let offset = 0;
+        results = completedIds.reduce<DrawResults>((all, id) => {
+          const prize = nextForm.prizes.find((item) => item.id === id);
+          if (prize) { all[id] = numbers.slice(offset, offset + prize.count); offset += prize.count; }
+          return all;
+        }, {});
+        localStorage.setItem("year-end-draw-results", JSON.stringify(results));
+      }
+      setForm(nextForm); setCompletedPrizeIds(completedIds); setDrawResults(results); setAuthChecked(true);
+    } catch { setError("後台資料讀取失敗，請重新整理後再試"); setAuthChecked(true); } }, 0);
+    return () => window.clearTimeout(hydrate);
+  }, []);
+
+  const logoAssets = useMemo(() => assets.filter((asset) => asset.kind === "logo"), [assets]);
+  const backgroundAssets = useMemo(() => assets.filter((asset) => asset.kind === "background"), [assets]);
+  const completedPrizeSet = useMemo(() => new Set(completedPrizeIds), [completedPrizeIds]);
+  const activePrizes = useMemo(() => form.prizes.filter((prize) => !completedPrizeSet.has(prize.id)), [completedPrizeSet, form.prizes]);
+  const completedPrizes = useMemo(() => form.prizes.filter((prize) => completedPrizeSet.has(prize.id)), [completedPrizeSet, form.prizes]);
+
+  async function login(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoginBusy(true); setError("");
+    try {
+      const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: loginUsername, password: loginPassword }) });
+      const result = await response.json().catch(() => ({ error: "登入服務暫時無法使用，請稍後再試" })) as { username?: string; error?: string };
+      if (!response.ok) { setError(result.error || "登入失敗"); return; }
+      window.location.reload();
+    } catch {
+      setError("無法連線至登入服務，請檢查網路後再試");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function logout() {
+    try { await fetch("/api/auth/logout", { method: "POST" }); window.location.reload(); }
+    catch { setError("登出失敗，請檢查網路後再試"); }
+  }
+
+  async function uploadAsset(file: File, kind: "logo" | "background") {
+    const data = new FormData(); data.set("file", file); data.set("kind", kind);
+    const response = await fetch("/api/assets", { method: "POST", body: data });
+    const result = await response.json() as { asset?: MediaAsset; error?: string };
+    if (!response.ok || !result.asset) { setError(result.error || "圖片儲存失敗"); return; }
+    setAssets((current) => [result.asset!, ...current]);
+    setForm((current) => ({ ...current, [kind]: result.asset!.url }));
+    setError(""); setSaved(false);
+  }
+
+  async function chooseLogo(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) { setError("Logo 僅支援 PNG、JPG、WebP 或 GIF"); event.target.value = ""; return; }
+    if (file.size > 1024 * 1024) { const message = "Logo 檔案超過 1MB，請選擇較小的圖片"; window.alert(message); setError(message); event.target.value = ""; return; }
+    await uploadAsset(file, "logo"); event.target.value = "";
+  }
+
+  async function chooseBackground(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) { setError("背景僅支援 PNG、JPG 或 WebP"); event.target.value = ""; return; }
+    if (file.size > 1024 * 1024) { const message = "背景圖片超過 1MB，請選擇較小的圖片"; window.alert(message); setError(message); event.target.value = ""; return; }
+    await uploadAsset(file, "background"); event.target.value = "";
+  }
+
+  async function deleteAsset(asset: MediaAsset) {
+    if (!window.confirm(`確定刪除「${asset.name}」？`)) return;
+    const response = await fetch("/api/assets", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: asset.id }) });
+    if (!response.ok) { setError("素材刪除失敗"); return; }
+    setAssets((current) => current.filter((item) => item.id !== asset.id));
+    setForm((current) => ({ ...current, [asset.kind]: current[asset.kind] === asset.url ? "" : current[asset.kind] }));
+    setSaved(false);
+  }
+
+  function updatePrize(id: string, patch: Partial<Prize>) { setForm((current) => ({ ...current, prizes: current.prizes.map((prize) => prize.id === id ? { ...prize, ...patch } : prize) })); setSaved(false); }
+  function addPrize() { setForm((current) => ({ ...current, prizes: [...current.prizes, { id: `prize-${Date.now()}`, name: "", count: 1, provider: "" }] })); setSaved(false); }
+  function removePrize(id: string) { setForm((current) => ({ ...current, prizes: current.prizes.filter((prize) => prize.id !== id) })); setSaved(false); }
+
+  async function save() {
+    const lines = form.theme.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) { setError("請填寫活動主題"); return; }
+    if (lines.length > 2) { setError("活動主題最多輸入兩行"); return; }
+    if (!form.prizes.length || form.prizes.some((prize) => !prize.name.trim())) { setError("請至少新增一個獎項，並完整填寫獎項名稱"); return; }
+    const normalized = { ...form, theme: lines.join("\n"), participantCount: Math.min(999, Math.max(1, Number(form.participantCount) || 1)), prizes: form.prizes.map((prize) => ({ ...prize, name: prize.name.trim(), provider: prize.provider.trim(), count: Math.min(20, Math.max(1, Number(prize.count) || 1)) })) };
+    if (normalized.prizes.some((prize) => prize.count > normalized.participantCount)) { setError("單一獎項數量不可超過參加抽獎人數"); return; }
+    try {
+      const response = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(normalized) });
+      const result = await response.json().catch(() => ({})) as { settings?: Settings; error?: string };
+      if (!response.ok || !result.settings) { setError(result.error || "資料庫儲存失敗"); return; }
+      localStorage.setItem("lucky-draw-settings", JSON.stringify(result.settings));
+      setForm(result.settings); setError(""); setSaved(true);
+    } catch { setError("無法連線至資料庫，請檢查網路後再試"); }
+  }
+
+  function exportExcel() {
+    const completedPrizes = completedPrizeIds.map((id) => form.prizes.find((prize) => prize.id === id)).filter((prize): prize is Prize => Boolean(prize));
+    if (!completedPrizes.length) { setError("目前沒有可匯出的已抽項目"); return; }
+    const rows = completedPrizes.flatMap((prize) => (drawResults[prize.id] || []).map((number, index) => ({
+      "活動主題": form.theme.replace(/\n/g, " "),
+      "獎項名稱": prize.name,
+      "獎項提供單位／人": prize.provider,
+      "獎品數量": prize.count,
+      "得獎順序": index + 1,
+      "中獎號碼": number,
+    })));
+    if (!rows.length) { setError("已抽項目尚無可匯出的中獎號碼"); return; }
+    const headers = ["活動主題", "獎項名稱", "獎項提供單位／人", "獎品數量", "得獎順序", "中獎號碼"];
+    const tableRows = [headers.map((value) => xmlCell(value)).join(""), ...rows.map((row) => [xmlCell(row["活動主題"]), xmlCell(row["獎項名稱"]), xmlCell(row["獎項提供單位／人"]), xmlCell(row["獎品數量"], true), xmlCell(row["得獎順序"], true), xmlCell(row["中獎號碼"], true)].join(""))].map((cells) => `<Row>${cells}</Row>`).join("");
+    const workbook = `<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="中獎紀錄"><Table>${tableRows}</Table></Worksheet></Workbook>`;
+    const url = URL.createObjectURL(new Blob([workbook], { type: "application/vnd.ms-excel;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `尾牙抽獎紀錄_${new Date().toISOString().slice(0, 10)}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setError("");
+  }
+
+  function resetDraw() {
+    if (!resetPending) {
+      setResetPending(true);
+      setResetDone(false);
+      setError("請再按一次「確認重設」，即可清除本場所有抽獎紀錄");
+      return;
+    }
+    localStorage.removeItem("year-end-draw-numbers");
+    localStorage.removeItem("year-end-completed-prizes");
+    localStorage.removeItem("year-end-draw-results");
+    localStorage.removeItem("year-end-draw-round");
+    localStorage.removeItem("year-end-disqualified-numbers");
+    setCompletedPrizeIds([]);
+    setDrawResults({});
+    setResetPending(false);
+    setResetDone(true);
+    setError("");
+  }
+
+  if (!authChecked) return <main className="admin-page"><section className="login-card"><p>後台資料載入中…</p></section></main>;
+  if (!currentUser) return <main className="admin-page"><section className="login-card"><p className="login-kicker">EVENT CONTROL</p><h1>後台登入</h1><p>請輸入管理員帳號與密碼。</p><form onSubmit={login}><label className="admin-field"><span>帳號</span><input autoComplete="username" value={loginUsername} onChange={(event) => setLoginUsername(event.target.value)} /></label><label className="admin-field"><span>密碼</span><input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} /></label>{error && <p className="admin-error" role="alert">{error}</p>}<button className="save-button" type="submit" disabled={loginBusy}>{loginBusy ? "登入中…" : "登入後台"}</button></form><Link className="back-front-link" href="/">返回抽獎前台 →</Link></section></main>;
+
+  return <main className="admin-page"><section className="admin-card">
+    <div className="admin-heading"><div><p>EVENT CONTROL</p><h1>抽獎後台設定</h1><span>目前登入：{currentUser}　｜　系統版本 v{APP_VERSION}</span></div><div className="admin-heading-actions"><button className="header-action-button" onClick={logout}>登出</button><Link className="header-action-button" href="/">返回抽獎前台 →</Link></div></div>
+    <div className="admin-section"><div className="section-number">01</div><div className="section-content"><h2>活動資訊</h2><p>設定前台最上方顯示的 Logo 與兩行活動主題。</p>
+      <label className="admin-field"><span>活動主題（最多兩行）</span><textarea rows={2} maxLength={60} value={form.theme} onChange={(e) => { if (e.target.value.split("\n").length <= 2) setForm({ ...form, theme: e.target.value }); setSaved(false); }} placeholder={"第一行活動主題\n第二行活動主題"} /><small>按 Enter 可換到第二行，前台會依照相同方式顯示。</small></label>
+      <label className="admin-field participant-field"><span>參加抽獎人數</span><div className="participant-stepper"><button type="button" aria-label="減少參加人數" onClick={() => { setForm((current) => ({ ...current, participantCount: Math.max(1, current.participantCount - 1) })); setSaved(false); }}>−</button><input type="number" min="1" max="999" value={form.participantCount} onChange={(event) => { setForm((current) => ({ ...current, participantCount: Math.min(999, Math.max(1, Number(event.target.value) || 1)) })); setSaved(false); }} /><span>人</span><button type="button" aria-label="增加參加人數" onClick={() => { setForm((current) => ({ ...current, participantCount: Math.min(999, current.participantCount + 1) })); setSaved(false); }}>＋</button></div><small>前台號碼池會依人數產生 001 至最後一號；變更人數後，建議在活動開始前重設抽獎紀錄。</small></label>
+      <div className="logo-editor"><div className="logo-preview">{form.logo ? <img src={form.logo} alt="Logo 預覽" /> : <div><strong>福</strong><span>預設 Logo</span></div>}{/* eslint-disable-line @next/next/no-img-element */}</div><div><label className="upload-button">選擇 Logo<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={chooseLogo} /></label><p>正式 Logo 提供後可在此替換，支援 PNG、JPG、WebP、GIF，檔案小於 1MB。</p>{form.logo && <button className="text-button" onClick={() => setForm({ ...form, logo: "" })}>恢復預設 Logo</button>}</div></div>
+      {logoAssets.length > 0 && <div className="asset-library" aria-label="已上傳 Logo">{logoAssets.map((asset) => <div className={form.logo === asset.url ? "asset-card is-selected" : "asset-card"} key={asset.id}><button type="button" className="asset-select" onClick={() => { setForm((current) => ({ ...current, logo: asset.url })); setSaved(false); }}><img src={asset.url} alt={asset.name} /></button><small title={asset.name}>{asset.name}</small><button type="button" className="asset-delete" onClick={() => deleteAsset(asset)}>刪除</button></div>)}</div>}{/* eslint-disable-line @next/next/no-img-element */}
+      <div className="background-editor"><div className="background-preview" style={form.background ? { backgroundImage: `url(${form.background})` } : undefined}><span>{form.background ? "背景預覽" : "預設背景"}</span></div><div><label className="upload-button">選擇背景<input type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseBackground} /></label><p>背景會自動填滿前台畫面，支援 PNG、JPG、WebP，檔案小於 1MB。</p>{form.background && <button type="button" className="text-button" onClick={() => { setForm((current) => ({ ...current, background: "" })); setSaved(false); }}>恢復預設背景</button>}</div></div>
+      {backgroundAssets.length > 0 && <div className="asset-library" aria-label="已上傳背景">{backgroundAssets.map((asset) => <div className={form.background === asset.url ? "asset-card is-selected" : "asset-card"} key={asset.id}><button type="button" className="asset-select" onClick={() => { setForm((current) => ({ ...current, background: asset.url })); setSaved(false); }}><img src={asset.url} alt={asset.name} /></button><small title={asset.name}>{asset.name}</small><button type="button" className="asset-delete" onClick={() => deleteAsset(asset)}>刪除</button></div>)}</div>}{/* eslint-disable-line @next/next/no-img-element */}
+    </div></div>
+    <div className="admin-section"><div className="section-number">02</div><div className="section-content"><div className="section-title-row"><div><h2>獎項設定</h2><p>可新增多個獎項；前台可選擇本輪要抽出的獎項。</p></div></div>
+      <div className="prize-editor-list">{activePrizes.map((prize, index) => <div className="prize-editor-row" key={prize.id}><span className="prize-index">{String(index + 1).padStart(2, "0")}</span><label className="admin-field"><span>獎項名稱</span><input maxLength={40} value={prize.name} onChange={(e) => updatePrize(prize.id, { name: e.target.value })} placeholder="請輸入獎項名稱" /></label><label className="admin-field prize-provider"><span>獎項提供單位／人</span><input maxLength={60} value={prize.provider} onChange={(e) => updatePrize(prize.id, { provider: e.target.value })} placeholder="請輸入提供單位或姓名" /></label><label className="admin-field prize-quantity"><span>獎品數量</span><div className="admin-number"><input type="number" min="1" max="20" value={prize.count} onChange={(e) => updatePrize(prize.id, { count: Math.min(20, Math.max(1, Number(e.target.value) || 1)) })} /><span>名</span></div></label><button className="remove-prize-button" onClick={() => removePrize(prize.id)} disabled={form.prizes.length === 1}>刪除</button></div>)}</div>
+      <div className="add-prize-actions"><button className="add-prize-button" onClick={addPrize}>＋ 新增獎項</button></div>
+      {completedPrizes.length > 0 && <div className="completed-prizes"><div className="completed-heading"><div><h3>已抽項目</h3><p>中獎號碼會保留於此，供日後檢核。</p></div><button className="export-button" onClick={exportExcel}>匯出 Excel</button></div>{completedPrizes.map((prize) => <div className="completed-prize" key={prize.id}><div><strong>{prize.name}</strong><small>{prize.provider || "未填寫提供單位／人"}</small></div><span>{prize.count} 名</span><div className="completed-numbers" aria-label={`${prize.name}中獎號碼`}>{(drawResults[prize.id] || []).map((number) => <b key={number}>{String(number).padStart(3, "0")}</b>)}</div></div>)}</div>}
+    </div></div>
+    <div className="admin-section"><div className="section-number">03</div><div className="section-content"><h2>重設抽獎</h2><p>清除所有已抽獎項與中獎號碼，並恢復完整號碼及待抽獎項。活動設定不會被刪除。</p><div className="reset-actions"><button className={resetPending ? "admin-reset-button is-confirming" : "admin-reset-button"} onClick={resetDraw}>{resetPending ? "確認重設" : "重設抽獎"}</button>{resetPending && <button className="cancel-reset-button" onClick={() => { setResetPending(false); setError(""); }}>取消</button>}{resetDone && <span className="saved-message">✓ 抽獎紀錄已重設</span>}</div></div></div>
+    {error && <p className="admin-error" role="alert">{error}</p>}<div className="admin-actions"><button className="save-button" onClick={save}>儲存並套用設定</button>{saved && <span className="saved-message">✓ 設定已套用至抽獎前台</span>}<div className="admin-bottom-links"><button className="save-button" onClick={logout}>登出</button><Link className="bottom-front-link" href="/">返回抽獎前台 →</Link></div></div>
+  </section></main>;
+}

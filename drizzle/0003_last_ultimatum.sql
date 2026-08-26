@@ -1,0 +1,1 @@
+ALTER TABLE `app_settings` ADD `participant_count` integer DEFAULT 100 NOT NULL;
