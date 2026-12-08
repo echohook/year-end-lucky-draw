@@ -1,53 +1,58 @@
+import { and, eq, gt, lte } from "drizzle-orm";
+import { getDb } from "../../db";
+import { sessions, users } from "../../db/schema";
+import { bytesToHex, sha256 } from "./security";
+
+export {
+  bytesToHex,
+  detectImageMime,
+  DUMMY_HASH,
+  DUMMY_SALT,
+  generateSaltHex,
+  isValidUuid,
+  passwordHash,
+  PBKDF2_ITERATIONS,
+  safeEqualHex,
+  sha256,
+} from "./security";
+
 const COOKIE_NAME = "lucky_admin_session";
 const SESSION_SECONDS = 60 * 60 * 8;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 
-function bytesToHex(bytes: Uint8Array) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function hexToBytes(value: string) {
-  const bytes = new Uint8Array(value.length / 2);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
-  return bytes;
-}
-
-async function sha256(value: string) {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
-}
-
-export async function passwordHash(password: string, saltHex: string, iterations: number) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex), iterations }, key, 256);
-  return bytesToHex(new Uint8Array(bits));
-}
-
-export function safeEqualHex(left: string, right: string) {
-  if (left.length !== right.length) return false;
-  let difference = 0;
-  for (let i = 0; i < left.length; i++) difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
-  return difference === 0;
-}
-
 function cookieValue(request: Request) {
   const cookie = request.headers.get("cookie") || "";
-  return cookie.split(";").map((item) => item.trim()).find((item) => item.startsWith(`${COOKIE_NAME}=`))?.slice(COOKIE_NAME.length + 1) || "";
+  return (
+    cookie
+      .split(";")
+      .map((item) => item.trim())
+      .find((item) => item.startsWith(`${COOKIE_NAME}=`))
+      ?.slice(COOKIE_NAME.length + 1) || ""
+  );
 }
 
 export async function createSession(userId: number) {
-  const { env } = await import("cloudflare:workers");
+  const db = getDb();
   const raw = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
-  await env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now).run();
-  await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
-    .bind(await sha256(raw), userId, now + SESSION_SECONDS * 1000, now).run();
+  await db.delete(sessions).where(lte(sessions.expiresAt, now));
+  await db.insert(sessions).values({
+    tokenHash: await sha256(raw),
+    userId,
+    expiresAt: now + SESSION_SECONDS * 1000,
+    createdAt: now,
+  });
   return { raw, maxAge: SESSION_SECONDS };
 }
 
 export function isSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin) return false;
-  try { return new URL(origin).origin === new URL(request.url).origin; } catch { return false; }
+  try {
+    return new URL(origin).origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
 }
 
 export function isJsonRequest(request: Request, maxBytes = MAX_JSON_BYTES) {
@@ -56,19 +61,60 @@ export function isJsonRequest(request: Request, maxBytes = MAX_JSON_BYTES) {
   return type.toLowerCase().startsWith("application/json") && Number.isFinite(length) && length <= maxBytes;
 }
 
+export async function readJsonBody<T>(
+  request: Request,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+  const type = request.headers.get("content-type") || "";
+  if (!type.toLowerCase().startsWith("application/json")) {
+    return { ok: false, status: 400, error: "請求格式須為 JSON" };
+  }
+  const declaredLength = request.headers.get("content-length");
+  if (
+    declaredLength !== null &&
+    (!Number.isFinite(Number(declaredLength)) || Number(declaredLength) > maxBytes)
+  ) {
+    return { ok: false, status: 413, error: "請求資料過大" };
+  }
+  let text: string;
+  try {
+    text = await request.text();
+  } catch {
+    return { ok: false, status: 400, error: "無法讀取請求內容" };
+  }
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    return { ok: false, status: 413, error: "請求資料過大" };
+  }
+  try {
+    return { ok: true, data: JSON.parse(text) as T };
+  } catch {
+    return { ok: false, status: 400, error: "JSON 格式錯誤" };
+  }
+}
+
 export async function requireSession(request: Request) {
-  const { env } = await import("cloudflare:workers");
   const raw = cookieValue(request);
   if (!raw) return null;
-  const row = await env.DB.prepare("SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ? AND sessions.expires_at > ?")
-    .bind(await sha256(raw), Date.now()).first<{ id: number; username: string }>();
+  const db = getDb();
+  const row = await db
+    .select({ id: users.id, username: users.username })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(and(eq(sessions.tokenHash, await sha256(raw)), gt(sessions.expiresAt, Date.now())))
+    .get();
   return row || null;
 }
 
 export async function deleteSession(request: Request) {
-  const { env } = await import("cloudflare:workers");
   const raw = cookieValue(request);
-  if (raw) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(raw)).run();
+  if (!raw) return;
+  const db = getDb();
+  await db.delete(sessions).where(eq(sessions.tokenHash, await sha256(raw)));
+}
+
+export async function deleteUserSessions(userId: number) {
+  const db = getDb();
+  await db.delete(sessions).where(eq(sessions.userId, userId));
 }
 
 export function sessionCookie(raw: string, maxAge: number) {

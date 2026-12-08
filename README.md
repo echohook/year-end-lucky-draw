@@ -1,108 +1,37 @@
-# vinext-starter
+# 尾牙幸運抽獎（year-end-lucky-draw）
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+專為尾牙／春酒現場大螢幕設計的不重複號碼抽獎系統，基於 Next.js 16、React 19、Cloudflare Workers（`vinext`）、Cloudflare D1（Drizzle ORM）與 Cloudflare R2 建置。
 
-## Prerequisites
+## 功能特色
 
-- Node.js `>=22.13.0`
-- Linux with `flock`, `curl`, and GNU `timeout`
+- **迎賓 ↔ 抽獎雙模式滿版舞台**：預設顯示 Logo 與活動主題，按 `Space`（或手機觸控）即時切換抽獎畫面，固定滿版不跳動。
+- **跨裝置雲端同步（Cloudflare D1）**：活動設定、圖片素材（R2）與即時中獎紀錄（`draw_state`）皆持久化至資料庫，舞台主控端與工作人員後台可跨裝置同步檢核與匯出。
+- **密碼學安全隨機抽獎**：採用 Web Crypto `crypto.getRandomValues()` 搭配 rejection sampling 的無偏 Fisher-Yates 洗牌。
+- **智慧開獎節奏**：1～3 名採逐一滾動揭曉製造懸念；4 名以上自動切換同步滾動＋依序定格（亦可在現場工具列手動切換為逐一開獎）。
+- **未出席重抽與多輪防卡死**：點選得獎號碼即可標記未出席並重抽，未出席者整場維持排除；當剩餘號碼不足以抽出下一獎項時自動提示進入下一輪。
+- **零外連依賴音效**：內建 Web Audio 合成滾動、定格與歡呼音效；若需自訂音效，可將檔案放置於 `public/sfx/roll.mp3` 與 `public/sfx/fanfare.mp3`。
+- **安全後台管理（`/admin`）**：PBKDF2-SHA256（210,000 iterations）密碼驗證、防 Timing Attack、速率限制、圖片 Magic Bytes 驗證、密碼變更功能，以及支援 Excel 直接開啟且防公式注入的 UTF-8 BOM CSV 匯出。
 
-## Sites Lifecycle
+## 現場快捷鍵
 
-The Sites lifecycle CLI runs the locked dependency install before returning this checkout. Edit the source under `app/`, then checkpoint when a coherent milestone is ready to inspect or share. The remote Sites builder runs `npm run build` against the pushed commit. Do not repeat install or build as a normal pre-checkpoint step.
+| 按鍵 | 功能 |
+| --- | --- |
+| `Space` | 切換迎賓畫面 ↔ 抽獎畫面（抽獎滾動中鎖定） |
+| `Enter` | 抽獎畫面中觸發開始抽獎／未到重抽／進入下一輪 |
+| `M` | 切換靜音／音效 |
+| `F` | 切換全螢幕 |
 
-This starter does not use `wrangler.jsonc`.
+## 開發與測試指令
 
-`install:ci` is intentionally a single, non-retrying `npm ci`. It refuses a concurrent install for the same project, consumes a matching image-seeded npm cache with `--prefer-offline` while retaining registry fallback for a missing cache object, otherwise downloads and verifies the complete vinext tarball recorded in `package-lock.json`, limits npm to one socket, and terminates a stalled install. `build` applies a short timeout and then validates the Sites artifact. These helpers target Linux and use GNU `timeout`; they are not native macOS scripts.
-
-Scripts that need writable project-scoped home, npm, XDG, and temporary paths use `scripts/sites-env.sh`. The `dev` and `start` scripts honor the caller's runtime environment and keep Wrangler logs inside the checkout. The generated `.sites-runtime/` directory is disposable and ignored by Git.
-
-## Included Shape
-
-- edit site code under `app/`
-- `app/chatgpt-auth.ts` provides optional dispatch-owned ChatGPT sign-in helpers
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
-
-## Workspace Auth Headers
-
-OpenAI workspace sites can read the current user's email from
-`oai-authenticated-user-email`.
-
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
+```bash
+npm run dev          # 啟動本機 Vite / Vinext 開發伺服器
+npm run test:unit    # 執行核心抽獎邏輯、CSV 匯出與資安單元測試
+npm run lint         # 執行 ESLint 檢查
+npm run build        # 建置並驗證 Cloudflare Worker 產物
+npm run db:generate  # 產生 Drizzle SQLite migration
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+## 安全性與部署說明
 
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
-
-## Diagnostic Commands
-
-- `npm run install:ci`: perform the one bounded lockfile install
-- `npm run dev`: start the Vite/Vinext development server
-- `npm run build`: build and validate the deployable Sites artifact
-- `npm run start`: start the built Vinext application
-- `npm test`: build, validate, and verify the rendered development-preview metadata
-- `npm run validate:artifact`: recheck an existing artifact's manifest and ESM `default.fetch` export
-- `npm run db:generate`: generate Drizzle migrations after schema changes
-
-Use build and validation commands for targeted diagnosis after a remote failure, not as part of the normal checkpoint path.
-
-The timeout defaults can be overridden for a controlled canary with `SITES_INSTALL_TIMEOUT`, `SITES_INSTALL_KILL_AFTER`, `SITES_BUILD_TIMEOUT`, and `SITES_BUILD_KILL_AFTER`. A timeout fails the command; the helpers never retry an unchanged install or build.
-
-## Learn More
-
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+- `.openai/hosting.json` 宣告 D1（`DB`）與 R2（`BUCKET`）綁定。
+- 首次部署後請立即登入 `/admin` 並於「04 帳號安全」更新管理員密碼，避免長期使用預設密碼。

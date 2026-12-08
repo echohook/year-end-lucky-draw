@@ -40,3 +40,13 @@ export const mediaAssets = sqliteTable("media_assets", {
   size: integer("size").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+export const drawState = sqliteTable("draw_state", {
+  id: integer("id").primaryKey(),
+  round: integer("round").notNull().default(1),
+  drawnJson: text("drawn_json").notNull().default("[]"),
+  disqualifiedJson: text("disqualified_json").notNull().default("[]"),
+  completedPrizeIdsJson: text("completed_prize_ids_json").notNull().default("[]"),
+  resultsJson: text("results_json").notNull().default("{}"),
+  updatedAt: integer("updated_at").notNull(),
+});
