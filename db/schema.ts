@@ -50,3 +50,10 @@ export const drawState = sqliteTable("draw_state", {
   resultsJson: text("results_json").notNull().default("{}"),
   updatedAt: integer("updated_at").notNull(),
 });
+
+export const participants = sqliteTable("participants", {
+  number: integer("number").primaryKey(),
+  department: text("department").notNull().default(""),
+  name: text("name").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

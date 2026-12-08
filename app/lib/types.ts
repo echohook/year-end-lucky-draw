@@ -31,6 +31,12 @@ export type MediaAsset = {
   url: string;
 };
 
+export type Participant = {
+  number: number;
+  department: string;
+  name: string;
+};
+
 export const DEFAULTS: Settings = {
   theme: "璀璨之夜\n年度感恩尾牙",
   prizes: [{ id: "prize-1", name: "幸運大獎", count: 3, provider: "" }],
@@ -181,32 +187,120 @@ export function buildDrawResultsCsv(
   prizes: Prize[],
   completedPrizeIds: string[],
   drawResults: DrawResults,
+  participants: readonly Participant[] = [],
 ): string {
   const completedPrizes = completedPrizeIds
     .map((id) => prizes.find((prize) => prize.id === id))
     .filter((prize): prize is Prize => Boolean(prize));
 
-  const headers = ["活動主題", "獎項名稱", "獎項提供單位／人", "獎品數量", "得獎順序", "中獎號碼"];
+  const participantMap = new Map(participants.map((item) => [item.number, item]));
+  const hasParticipants = participantMap.size > 0;
+
+  const headers = hasParticipants
+    ? ["活動主題", "獎項名稱", "獎項提供單位／人", "獎品數量", "得獎順序", "中獎號碼", "得獎科室", "得獎姓名"]
+    : ["活動主題", "獎項名稱", "獎項提供單位／人", "獎品數量", "得獎順序", "中獎號碼"];
   const cleanTheme = theme.replace(/\n/g, " ");
   const lines = [headers.map(escapeCsvCell).join(",")];
 
   for (const prize of completedPrizes) {
     const winners = drawResults[prize.id] || [];
     winners.forEach((number, index) => {
-      lines.push(
-        [
-          cleanTheme,
-          prize.name,
-          prize.provider,
-          prize.count,
-          index + 1,
-          String(number).padStart(3, "0"),
-        ]
-          .map(escapeCsvCell)
-          .join(","),
-      );
+      const person = participantMap.get(number);
+      const cols: (string | number)[] = [
+        cleanTheme,
+        prize.name,
+        prize.provider,
+        prize.count,
+        index + 1,
+        String(number).padStart(3, "0"),
+      ];
+      if (hasParticipants) {
+        cols.push(person?.department ?? "", person?.name ?? "");
+      }
+      lines.push(cols.map(escapeCsvCell).join(","));
     });
   }
 
   return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+export function parseParticipantRows(
+  rows: readonly (readonly unknown[])[],
+): { ok: true; participants: Participant[] } | { ok: false; error: string } {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, error: "表格內容為空，請至少填寫一位參加人員" };
+  }
+
+  let headerRowIndex = -1;
+  let numCol = 0;
+  let deptCol = 1;
+  let nameCol = 2;
+
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const cells = (rows[i] || []).map((cell) => String(cell ?? "").trim());
+    const foundNum = cells.findIndex((c) => /^(序號|編號|號碼|抽獎號碼|no\.?|id)$/i.test(c));
+    const foundName = cells.findIndex((c) => /^(姓名|名字|人員姓名|name)$/i.test(c));
+    if (foundNum !== -1 && foundName !== -1) {
+      headerRowIndex = i;
+      numCol = foundNum;
+      nameCol = foundName;
+      deptCol = cells.findIndex((c) => /^(科室|部門|單位|組別|department|dept)$/i.test(c));
+      break;
+    }
+  }
+
+  const startIndex = headerRowIndex !== -1 ? headerRowIndex + 1 : 0;
+  const seenNumbers = new Set<number>();
+  const participants: Participant[] = [];
+
+  for (let i = startIndex; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const rawNum = String(row[numCol] ?? "").trim();
+    const rawDept = deptCol >= 0 ? String(row[deptCol] ?? "").trim() : "";
+    const rawName = String(row[nameCol] ?? "").trim();
+
+    if (!rawNum && !rawDept && !rawName) continue;
+
+    // Skip title row when no explicit header row was detected.
+    if (headerRowIndex === -1 && participants.length === 0 && !/^\d+$/.test(rawNum)) {
+      continue;
+    }
+
+    const parsedNum = Number(rawNum);
+    if (!/^\d+$/.test(rawNum) || !Number.isInteger(parsedNum) || parsedNum < 1 || parsedNum > MAX_PARTICIPANTS) {
+      return {
+        ok: false,
+        error: `第 ${i + 1} 列的序號「${rawNum}」無效，須為 1 至 ${MAX_PARTICIPANTS} 的整數`,
+      };
+    }
+    if (!rawName) {
+      return {
+        ok: false,
+        error: `第 ${i + 1} 列（序號 ${parsedNum}）缺少姓名，請補齊後重新匯入`,
+      };
+    }
+    if (seenNumbers.has(parsedNum)) {
+      return {
+        ok: false,
+        error: `第 ${i + 1} 列的序號「${parsedNum}」重複，請確認每位人員序號皆不重複`,
+      };
+    }
+
+    seenNumbers.add(parsedNum);
+    participants.push({
+      number: parsedNum,
+      department: rawDept.slice(0, 40),
+      name: rawName.slice(0, 40),
+    });
+  }
+
+  if (participants.length === 0) {
+    return {
+      ok: false,
+      error: "未讀取到有效的人員資料，請確認欄位包含「序號」、「科室」、「姓名」",
+    };
+  }
+
+  participants.sort((a, b) => a.number - b.number);
+  return { ok: true, participants };
 }

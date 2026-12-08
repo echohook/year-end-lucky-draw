@@ -11,9 +11,12 @@ import {
   startRollingSound,
 } from "./lib/audio";
 import {
+  drawContinuationWinners,
+  drawRerollReplacements,
   getEligibleCountForNewRound,
   getRemainingPool,
   randomNumber,
+  secureRandomInt,
   shouldPromptNextRound,
   shuffled,
 } from "./lib/random";
@@ -26,22 +29,30 @@ import {
   validNumbers,
   type DrawResults,
   type DrawState,
+  type Participant,
   type Settings,
 } from "./lib/types";
 
 type DrawMode = "smart" | "sequential";
 
+type PendingSplitDraw = {
+  prizeId: string;
+  totalCount: number;
+  firstPartWinners: number[];
+};
+
 function PrizeName({ name }: { name: string }) {
+  const lengthClass = name.length > 26 ? "is-very-long" : name.length > 15 ? "is-long" : "";
   const match = name.match(/^(.+?[：:])\s*(.+)$/);
   if (!match) {
     return (
-      <strong className="prize-name">
+      <strong className={`prize-name ${lengthClass}`.trim()}>
         <span className="prize-name-text">{name}</span>
       </strong>
     );
   }
   return (
-    <strong className="prize-name">
+    <strong className={`prize-name ${lengthClass}`.trim()}>
       <span className="prize-name-prefix">{match[1]}</span>
       <span className="prize-name-text">{match[2]}</span>
     </strong>
@@ -103,15 +114,18 @@ export default function DrawPage() {
   const [celebrationDurationMs, setCelebrationDurationMs] = useState(2600);
   const [round, setRound] = useState(1);
   const [roundPrompt, setRoundPrompt] = useState(false);
+  const [pendingSplitDraw, setPendingSplitDraw] = useState<PendingSplitDraw | null>(null);
   const [viewMode, setViewMode] = useState<"welcome" | "draw">("welcome");
   const [absentIndices, setAbsentIndices] = useState<number[]>([]);
   const [settingsReady, setSettingsReady] = useState(false);
   const [muted, setMuted] = useState(false);
   const [drawMode, setDrawMode] = useState<DrawMode>("smart");
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [prizeMenuOpen, setPrizeMenuOpen] = useState(false);
+  const [participants, setParticipants] = useState<Participant[]>([]);
 
   const timerIds = useRef<number[]>([]);
-  const prizeMenuRef = useRef<HTMLDetailsElement>(null);
+  const prizeMenuRef = useRef<HTMLDivElement>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const rollSoundBufferRef = useRef<AudioBuffer | null>(null);
   const fanfareBufferRef = useRef<AudioBuffer | null>(null);
@@ -188,10 +202,16 @@ export default function DrawPage() {
         const savedMode = localStorage.getItem(STORAGE_KEYS.drawMode);
         if (savedMode === "sequential" || savedMode === "smart") setDrawMode(savedMode);
 
-        const [settingsRes, drawStateRes] = await Promise.all([
+        const [settingsRes, drawStateRes, participantsRes] = await Promise.all([
           fetch("/api/settings", { cache: "no-store" }),
           fetch("/api/draw-state", { cache: "no-store" }),
+          fetch("/api/participants", { cache: "no-store" }),
         ]);
+
+        if (participantsRes.ok) {
+          const pJson = (await participantsRes.json()) as { participants: Participant[] };
+          setParticipants(Array.isArray(pJson.participants) ? pJson.participants : []);
+        }
 
         const savedSettings = localStorage.getItem(STORAGE_KEYS.settings);
         const settingsJson = settingsRes.ok
@@ -278,9 +298,28 @@ export default function DrawPage() {
     };
   }, []);
 
+  const participantNumbers = useMemo(
+    () => (participants.length > 0 ? participants.map((p) => p.number) : undefined),
+    [participants],
+  );
+  const participantMap = useMemo(
+    () => new Map(participants.map((p) => [p.number, p])),
+    [participants],
+  );
+  const pickRandomDisplayNumber = useCallback(() => {
+    if (participantNumbers && participantNumbers.length > 0) {
+      return participantNumbers[secureRandomInt(participantNumbers.length)];
+    }
+    return randomNumber(settings.participantCount);
+  }, [participantNumbers, settings.participantCount]);
+
+  const hasParticipants = participants.length > 0;
   const remaining = useMemo(
-    () => getRemainingPool(settings.participantCount, drawn, disqualified),
-    [disqualified, drawn, settings.participantCount],
+    () =>
+      hasParticipants
+        ? getRemainingPool(settings.participantCount, drawn, disqualified, participantNumbers)
+        : [],
+    [disqualified, drawn, hasParticipants, participantNumbers, settings.participantCount],
   );
   const completedPrizeSet = useMemo(() => new Set(completedPrizeIds), [completedPrizeIds]);
   const pendingPrizes = useMemo(
@@ -294,12 +333,15 @@ export default function DrawPage() {
   const selectedPrize =
     displayedPrize && !completedPrizeSet.has(displayedPrize.id) ? displayedPrize : undefined;
   const eligibleNextRoundCount = useMemo(
-    () => getEligibleCountForNewRound(settings.participantCount, disqualified),
-    [disqualified, settings.participantCount],
+    () =>
+      hasParticipants
+        ? getEligibleCountForNewRound(settings.participantCount, disqualified, participantNumbers)
+        : 0,
+    [disqualified, hasParticipants, participantNumbers, settings.participantCount],
   );
   const canEnterNextRoundForSelected = Boolean(
     selectedPrize &&
-      selectedPrize.count > remaining.length &&
+      remaining.length === 0 &&
       eligibleNextRoundCount >= selectedPrize.count,
   );
   const stageStyle = useMemo(
@@ -367,11 +409,260 @@ export default function DrawPage() {
     setError("");
     setCelebrationRun(0);
     setAbsentIndices([]);
-    if (prizeMenuRef.current) prizeMenuRef.current.open = false;
+    setPrizeMenuOpen(false);
   }
+
+  const finishDraw = useCallback(
+    (
+      prizeId: string,
+      winners: number[],
+      audioContext: AudioContext,
+      overrideRound?: number,
+      overrideDrawn?: number[],
+    ) => {
+      const activeRound = overrideRound ?? round;
+      const nextDrawn = overrideDrawn ?? [...new Set([...drawn, ...winners])];
+      const nextCompleted = [...new Set([...completedPrizeIds, prizeId])];
+      const nextResults: DrawResults = { ...drawResults, [prizeId]: winners };
+      const nextState: DrawState = {
+        round: activeRound,
+        drawn: nextDrawn,
+        disqualified,
+        completedPrizeIds: nextCompleted,
+        drawResults: nextResults,
+      };
+
+      setRound(activeRound);
+      setDrawn(nextDrawn);
+      setCompletedPrizeIds(nextCompleted);
+      setDrawResults(nextResults);
+      setPendingSplitDraw(null);
+      setIsDrawing(false);
+      void persistDrawState(nextState);
+
+      const remainingAfter = getRemainingPool(
+        settings.participantCount,
+        nextDrawn,
+        disqualified,
+        participantNumbers,
+      ).length;
+      const stillPendingCounts = settings.prizes
+        .filter((prize) => !nextCompleted.includes(prize.id))
+        .map((prize) => prize.count);
+      const totalPoolSize = participantNumbers ? participantNumbers.length : settings.participantCount;
+
+      if (
+        shouldPromptNextRound({
+          remainingCount: remainingAfter,
+          pendingPrizeCounts: stillPendingCounts,
+          participantCount: totalPoolSize,
+          disqualifiedCount: disqualified.length,
+        })
+      ) {
+        setRoundPrompt(true);
+      }
+
+      playCelebrationFanfare(audioContext, fanfareBufferRef.current, mutedRef.current);
+      window.requestAnimationFrame(() => setCelebrationRun((current) => current + 1));
+    },
+    [
+      completedPrizeIds,
+      disqualified,
+      drawResults,
+      drawn,
+      persistDrawState,
+      participantNumbers,
+      round,
+      settings.participantCount,
+      settings.prizes,
+    ],
+  );
+
+  const animateRange = useCallback(
+    (params: {
+      startIndex: number;
+      winners: number[];
+      totalSlots: number;
+      audioContext: AudioContext;
+      onComplete: () => void;
+    }) => {
+      const { startIndex, winners, totalSlots, audioContext, onComplete } = params;
+      const useSimultaneous = drawMode === "smart" && winners.length >= 4;
+
+      if (useSimultaneous) {
+        const baseRollMs = 1500;
+        const staggerMs = winners.length <= 10 ? 280 : 190;
+        const totalDurationMs = baseRollMs + (winners.length - 1) * staggerMs;
+        const stopAt = winners.map((_, idx) => baseRollMs + idx * staggerMs);
+        const stoppedFlags = Array<boolean>(winners.length).fill(false);
+
+        const startTimer = window.setTimeout(() => {
+          setRolling((current) => {
+            const next = current.length === totalSlots ? [...current] : Array(totalSlots).fill(false);
+            for (let i = 0; i < winners.length; i++) next[startIndex + i] = true;
+            return next;
+          });
+          setSlots((current) => {
+            const next =
+              current.length === totalSlots
+                ? [...current]
+                : Array.from({ length: totalSlots }, () => null);
+            for (let i = 0; i < winners.length; i++) next[startIndex + i] = pickRandomDisplayNumber();
+            return next;
+          });
+          const startedAt = performance.now();
+          startRollingSound(audioContext, rollSoundBufferRef.current, totalDurationMs, mutedRef.current);
+
+          const tick = () => {
+            const elapsed = performance.now() - startedAt;
+            const overallProgress = Math.min(elapsed / totalDurationMs, 1);
+            let newlyStopped = false;
+
+            const rangeSlots: number[] = [];
+            const rangeRolling: boolean[] = [];
+
+            for (let i = 0; i < winners.length; i++) {
+              if (elapsed >= stopAt[i]) {
+                if (!stoppedFlags[i]) {
+                  stoppedFlags[i] = true;
+                  newlyStopped = true;
+                }
+                rangeSlots.push(winners[i]);
+                rangeRolling.push(false);
+              } else {
+                rangeSlots.push(pickRandomDisplayNumber());
+                rangeRolling.push(true);
+              }
+            }
+
+            setSlots((current) => {
+              const next = [...current];
+              for (let i = 0; i < winners.length; i++) next[startIndex + i] = rangeSlots[i];
+              return next;
+            });
+            setRolling((current) => {
+              const next = [...current];
+              for (let i = 0; i < winners.length; i++) next[startIndex + i] = rangeRolling[i];
+              return next;
+            });
+
+            if (newlyStopped) {
+              playSlotStopChime(audioContext, mutedRef.current);
+            } else if (!rollSoundBufferRef.current) {
+              playRollTick(audioContext, overallProgress, mutedRef.current);
+            }
+
+            if (stoppedFlags.every(Boolean)) {
+              onComplete();
+              return;
+            }
+
+            const delay = 45 + overallProgress * 55;
+            const nextTimer = window.setTimeout(tick, delay);
+            timerIds.current.push(nextTimer);
+          };
+
+          tick();
+        }, 0);
+        timerIds.current.push(startTimer);
+        return;
+      }
+
+      const startWinner = (offset: number) => {
+        const slotIdx = startIndex + offset;
+        const winner = winners[offset];
+        const startTimer = window.setTimeout(() => {
+          setRolling((current) => current.map((value, i) => (i === slotIdx ? true : value)));
+          setSlots((current) =>
+            current.map((n, i) => (i === slotIdx ? pickRandomDisplayNumber() : n)),
+          );
+          const rollStartedAt = performance.now();
+          const rollDuration = 2400;
+          startRollingSound(audioContext, rollSoundBufferRef.current, rollDuration, mutedRef.current);
+
+          const rollStep = () => {
+            const progress = Math.min((performance.now() - rollStartedAt) / rollDuration, 1);
+            if (progress >= 1) {
+              setSlots((current) => current.map((n, i) => (i === slotIdx ? winner : n)));
+              setRolling((current) => current.map((value, i) => (i === slotIdx ? false : value)));
+              if (offset < winners.length - 1) {
+                playSlotStopChime(audioContext, mutedRef.current);
+                startWinner(offset + 1);
+              } else {
+                onComplete();
+              }
+              return;
+            }
+
+            setSlots((current) =>
+              current.map((n, i) => (i === slotIdx ? pickRandomDisplayNumber() : n)),
+            );
+            if (!rollSoundBufferRef.current) {
+              playRollTick(audioContext, progress, mutedRef.current);
+            }
+            const easedProgress = 1 - Math.pow(1 - progress, 3);
+            const nextDelay = 35 + Math.pow(easedProgress, 3) * 440;
+            const stepTimer = window.setTimeout(rollStep, nextDelay);
+            timerIds.current.push(stepTimer);
+          };
+
+          rollStep();
+        }, 0);
+        timerIds.current.push(startTimer);
+      };
+
+      startWinner(0);
+    },
+    [drawMode, pickRandomDisplayNumber],
+  );
 
   const beginNextRound = useCallback(() => {
     const nextRound = round + 1;
+
+    if (pendingSplitDraw) {
+      const { prizeId, totalCount, firstPartWinners } = pendingSplitDraw;
+      const neededCount = totalCount - firstPartWinners.length;
+      const freshPool = getRemainingPool(
+        settings.participantCount,
+        [],
+        disqualified,
+        participantNumbers,
+      );
+      const secondPartWinners = drawContinuationWinners({
+        freshRoundPool: freshPool,
+        samePrizePreviousWinners: firstPartWinners,
+        neededCount,
+      });
+
+      if (!secondPartWinners) {
+        setRoundPrompt(false);
+        setPendingSplitDraw(null);
+        setIsDrawing(false);
+        setError("符合資格人數不足，無法續抽剩餘不重複名額");
+        return;
+      }
+
+      setRound(nextRound);
+      setDrawn([]);
+      setRoundPrompt(false);
+      setError("");
+      setIsDrawing(true);
+
+      const audioContext = getAudioContext();
+      clearTimers();
+      animateRange({
+        startIndex: firstPartWinners.length,
+        winners: secondPartWinners,
+        totalSlots: totalCount,
+        audioContext,
+        onComplete: () => {
+          const allWinners = [...firstPartWinners, ...secondPartWinners];
+          finishDraw(prizeId, allWinners, audioContext, nextRound, secondPartWinners);
+        },
+      });
+      return;
+    }
+
     const nextState: DrawState = {
       round: nextRound,
       drawn: [],
@@ -389,81 +680,41 @@ export default function DrawPage() {
     setRoundPrompt(false);
     if (pendingPrizes[0]) setSelectedPrizeId(pendingPrizes[0].id);
     void persistDrawState(nextState);
-  }, [completedPrizeIds, disqualified, drawResults, pendingPrizes, persistDrawState, round]);
-
-  const finishDraw = useCallback(
-    (
-      prizeId: string,
-      winners: number[],
-      audioContext: AudioContext,
-    ) => {
-      const nextDrawn = [...new Set([...drawn, ...winners])];
-      const nextCompleted = [...new Set([...completedPrizeIds, prizeId])];
-      const nextResults: DrawResults = { ...drawResults, [prizeId]: winners };
-      const nextState: DrawState = {
-        round,
-        drawn: nextDrawn,
-        disqualified,
-        completedPrizeIds: nextCompleted,
-        drawResults: nextResults,
-      };
-
-      setDrawn(nextDrawn);
-      setCompletedPrizeIds(nextCompleted);
-      setDrawResults(nextResults);
-      setIsDrawing(false);
-      void persistDrawState(nextState);
-
-      const remainingAfter = getRemainingPool(
-        settings.participantCount,
-        nextDrawn,
-        disqualified,
-      ).length;
-      const stillPendingCounts = settings.prizes
-        .filter((prize) => !nextCompleted.includes(prize.id))
-        .map((prize) => prize.count);
-
-      if (
-        shouldPromptNextRound({
-          remainingCount: remainingAfter,
-          pendingPrizeCounts: stillPendingCounts,
-          participantCount: settings.participantCount,
-          disqualifiedCount: disqualified.length,
-        })
-      ) {
-        setRoundPrompt(true);
-      }
-
-      playCelebrationFanfare(audioContext, fanfareBufferRef.current, mutedRef.current);
-      window.requestAnimationFrame(() => setCelebrationRun((current) => current + 1));
-    },
-    [
-      completedPrizeIds,
-      disqualified,
-      drawResults,
-      drawn,
-      persistDrawState,
-      round,
-      settings.participantCount,
-      settings.prizes,
-    ],
-  );
+  }, [
+    animateRange,
+    clearTimers,
+    completedPrizeIds,
+    disqualified,
+    drawResults,
+    finishDraw,
+    getAudioContext,
+    participantNumbers,
+    pendingPrizes,
+    pendingSplitDraw,
+    persistDrawState,
+    round,
+    settings.participantCount,
+  ]);
 
   const draw = useCallback(() => {
-    if (isDrawing || !selectedPrize) return;
-    if (selectedPrize.count > remaining.length) {
-      if (eligibleNextRoundCount >= selectedPrize.count) {
-        setRoundPrompt(true);
-        return;
-      }
-      setError(`剩餘可抽號碼只有 ${remaining.length} 個，請在後台調整獎品數量`);
+    if (isDrawing || !selectedPrize || !hasParticipants) return;
+
+    if (selectedPrize.count > eligibleNextRoundCount) {
+      setError(
+        `符合資格人數僅 ${eligibleNextRoundCount} 人，不足以抽出 ${selectedPrize.count} 名不重複得獎者`,
+      );
+      return;
+    }
+
+    if (remaining.length === 0) {
+      setRoundPrompt(true);
       return;
     }
 
     clearTimers();
+    setPrizeMenuOpen(false);
     const pool = shuffled(remaining);
     const audioContext = getAudioContext();
-    const winners = pool.slice(0, selectedPrize.count);
     setError("");
     setCelebrationRun(0);
     setAbsentIndices([]);
@@ -471,123 +722,52 @@ export default function DrawPage() {
     setSlots(Array.from({ length: selectedPrize.count }, () => null));
     setRolling(Array(selectedPrize.count).fill(false));
 
-    const useSimultaneous = drawMode === "smart" && winners.length >= 4;
-
-    if (useSimultaneous) {
-      // Simultaneous roll with staggered crisp reveal to keep large draws exciting (< 8s).
-      const baseRollMs = 1500;
-      const staggerMs = winners.length <= 10 ? 280 : 190;
-      const totalDurationMs = baseRollMs + (winners.length - 1) * staggerMs;
-      const stopAt = winners.map((_, idx) => baseRollMs + idx * staggerMs);
-      const stoppedFlags = Array<boolean>(winners.length).fill(false);
-
-      const startTimer = window.setTimeout(() => {
-        setRolling(Array(winners.length).fill(true));
-        setSlots(winners.map(() => randomNumber(settings.participantCount)));
-        const startedAt = performance.now();
-        startRollingSound(audioContext, rollSoundBufferRef.current, totalDurationMs, mutedRef.current);
-
-        const tick = () => {
-          const elapsed = performance.now() - startedAt;
-          const overallProgress = Math.min(elapsed / totalDurationMs, 1);
-          let newlyStopped = false;
-
-          const nextSlots: number[] = [];
-          const nextRolling: boolean[] = [];
-
-          for (let i = 0; i < winners.length; i++) {
-            if (elapsed >= stopAt[i]) {
-              if (!stoppedFlags[i]) {
-                stoppedFlags[i] = true;
-                newlyStopped = true;
-              }
-              nextSlots.push(winners[i]);
-              nextRolling.push(false);
-            } else {
-              nextSlots.push(randomNumber(settings.participantCount));
-              nextRolling.push(true);
-            }
-          }
-
-          setSlots(nextSlots);
-          setRolling(nextRolling);
-
-          if (newlyStopped) {
-            playSlotStopChime(audioContext, mutedRef.current);
-          } else if (!rollSoundBufferRef.current) {
-            playRollTick(audioContext, overallProgress, mutedRef.current);
-          }
-
-          if (stoppedFlags.every(Boolean)) {
-            finishDraw(selectedPrize.id, winners, audioContext);
-            return;
-          }
-
-          const delay = 45 + overallProgress * 55;
-          const nextTimer = window.setTimeout(tick, delay);
-          timerIds.current.push(nextTimer);
-        };
-
-        tick();
-      }, 0);
-      timerIds.current.push(startTimer);
+    // Split-round draw: exhaust all remaining people in the current round first,
+    // then prompt for the next round before drawing the rest of this prize.
+    if (selectedPrize.count > remaining.length) {
+      const firstPartWinners = pool;
+      animateRange({
+        startIndex: 0,
+        winners: firstPartWinners,
+        totalSlots: selectedPrize.count,
+        audioContext,
+        onComplete: () => {
+          const exhaustedDrawn = [...new Set([...drawn, ...firstPartWinners])];
+          setDrawn(exhaustedDrawn);
+          setIsDrawing(false);
+          setPendingSplitDraw({
+            prizeId: selectedPrize.id,
+            totalCount: selectedPrize.count,
+            firstPartWinners,
+          });
+          setRoundPrompt(true);
+          playSlotStopChime(audioContext, mutedRef.current);
+        },
+      });
       return;
     }
 
-    // Sequential suspense reveal for small prizes (1-3) or when sequential mode is selected.
-    const startWinner = (index: number) => {
-      const winner = winners[index];
-      const startTimer = window.setTimeout(() => {
-        setRolling((current) => current.map((value, i) => (i === index ? true : value)));
-        setSlots((current) =>
-          current.map((n, i) => (i === index ? randomNumber(settings.participantCount) : n)),
-        );
-        const rollStartedAt = performance.now();
-        const rollDuration = 2400;
-        startRollingSound(audioContext, rollSoundBufferRef.current, rollDuration, mutedRef.current);
-
-        const rollStep = () => {
-          const progress = Math.min((performance.now() - rollStartedAt) / rollDuration, 1);
-          if (progress >= 1) {
-            setSlots((current) => current.map((n, i) => (i === index ? winner : n)));
-            setRolling((current) => current.map((value, i) => (i === index ? false : value)));
-            if (index < winners.length - 1) {
-              playSlotStopChime(audioContext, mutedRef.current);
-              startWinner(index + 1);
-            } else {
-              finishDraw(selectedPrize.id, winners, audioContext);
-            }
-            return;
-          }
-
-          setSlots((current) =>
-            current.map((n, i) => (i === index ? randomNumber(settings.participantCount) : n)),
-          );
-          if (!rollSoundBufferRef.current) {
-            playRollTick(audioContext, progress, mutedRef.current);
-          }
-          const easedProgress = 1 - Math.pow(1 - progress, 3);
-          const nextDelay = 35 + Math.pow(easedProgress, 3) * 440;
-          const stepTimer = window.setTimeout(rollStep, nextDelay);
-          timerIds.current.push(stepTimer);
-        };
-
-        rollStep();
-      }, 0);
-      timerIds.current.push(startTimer);
-    };
-
-    startWinner(0);
+    const winners = pool.slice(0, selectedPrize.count);
+    animateRange({
+      startIndex: 0,
+      winners,
+      totalSlots: selectedPrize.count,
+      audioContext,
+      onComplete: () => {
+        finishDraw(selectedPrize.id, winners, audioContext);
+      },
+    });
   }, [
+    animateRange,
     clearTimers,
-    drawMode,
+    drawn,
     eligibleNextRoundCount,
     finishDraw,
     getAudioContext,
+    hasParticipants,
     isDrawing,
     remaining,
     selectedPrize,
-    settings.participantCount,
   ]);
 
   function markAbsent(index: number) {
@@ -597,13 +777,62 @@ export default function DrawPage() {
     );
   }
 
+  const canRerollAbsent = useMemo(() => {
+    if (absentIndices.length === 0) return false;
+    const currentSlotNumbers = slots.filter((n): n is number => n !== null);
+    const absentNumbers = absentIndices
+      .map((idx) => slots[idx])
+      .filter((n): n is number => n !== null);
+    const nextDisq = [...new Set([...disqualified, ...absentNumbers])];
+    const freshPool = getRemainingPool(
+      settings.participantCount,
+      [],
+      nextDisq,
+      participantNumbers,
+    );
+    const blocked = new Set<number>([...currentSlotNumbers, ...absentNumbers]);
+    const currentCandidates = remaining.filter((n) => !blocked.has(n));
+    if (currentCandidates.length >= absentIndices.length) return true;
+    const secondBlocked = new Set<number>([...blocked, ...currentCandidates]);
+    const rolloverCandidates = freshPool.filter((n) => !secondBlocked.has(n));
+    return currentCandidates.length + rolloverCandidates.length >= absentIndices.length;
+  }, [
+    absentIndices,
+    disqualified,
+    participantNumbers,
+    remaining,
+    settings.participantCount,
+    slots,
+  ]);
+
   const rerollAbsentWinners = useCallback(() => {
     if (isDrawing || !displayedPrize || absentIndices.length === 0) return;
-    const replacements = shuffled(remaining).slice(0, absentIndices.length);
-    if (replacements.length < absentIndices.length) {
-      setError("沒有足夠的號碼可供重抽");
+
+    const currentSlotNumbers = slots.filter((n): n is number => n !== null);
+    const absentNumbers = absentIndices
+      .map((slotIndex) => slots[slotIndex])
+      .filter((number): number is number => number !== null);
+    const nextDisqualified = [...new Set([...disqualified, ...absentNumbers])];
+    const freshPool = getRemainingPool(
+      settings.participantCount,
+      [],
+      nextDisqualified,
+      participantNumbers,
+    );
+    const plan = drawRerollReplacements({
+      currentRemaining: remaining,
+      freshRoundPool: freshPool,
+      samePrizeNumbers: currentSlotNumbers,
+      newlyAbsentNumbers: absentNumbers,
+      neededCount: absentIndices.length,
+    });
+
+    if (!plan) {
+      setError("符合資格且未於本獎項中獎的人員不足，無法重抽");
       return;
     }
+
+    const { replacements, rolledOver, nextRoundDrawn } = plan;
 
     clearTimers();
     setError("");
@@ -622,18 +851,17 @@ export default function DrawPage() {
               replacements[replacementIndex],
             ]),
           );
-          const absentNumbers = absentIndices
-            .map((slotIndex) => slots[slotIndex])
-            .filter((number): number is number => number !== null);
           const nextSlots = slots.map((number, i) => replacementByIndex.get(i) ?? number);
-          const nextDrawn = [...new Set([...drawn, ...replacements])];
-          const nextDisqualified = [...new Set([...disqualified, ...absentNumbers])];
+          const nextRound = rolledOver ? round + 1 : round;
+          const nextDrawn = rolledOver
+            ? nextRoundDrawn
+            : [...new Set([...drawn, ...replacements])];
           const nextResults: DrawResults = {
             ...drawResults,
             [displayedPrize.id]: nextSlots.filter((number): number is number => number !== null),
           };
           const nextState: DrawState = {
-            round,
+            round: nextRound,
             drawn: nextDrawn,
             disqualified: nextDisqualified,
             completedPrizeIds,
@@ -644,6 +872,7 @@ export default function DrawPage() {
           setRolling((current) =>
             current.map((value, i) => (absentIndices.includes(i) ? false : value)),
           );
+          setRound(nextRound);
           setDrawn(nextDrawn);
           setDisqualified(nextDisqualified);
           setDrawResults(nextResults);
@@ -655,15 +884,19 @@ export default function DrawPage() {
             settings.participantCount,
             nextDrawn,
             nextDisqualified,
+            participantNumbers,
           ).length;
           const stillPendingCounts = settings.prizes
             .filter((prize) => !completedPrizeIds.includes(prize.id))
             .map((prize) => prize.count);
+          const totalPoolSize = participantNumbers
+            ? participantNumbers.length
+            : settings.participantCount;
           if (
             shouldPromptNextRound({
               remainingCount: remainingAfter,
               pendingPrizeCounts: stillPendingCounts,
-              participantCount: settings.participantCount,
+              participantCount: totalPoolSize,
               disqualifiedCount: nextDisqualified.length,
             })
           ) {
@@ -676,7 +909,7 @@ export default function DrawPage() {
         }
         setSlots((current) =>
           current.map((number, i) =>
-            absentIndices.includes(i) ? randomNumber(settings.participantCount) : number,
+            absentIndices.includes(i) ? pickRandomDisplayNumber() : number,
           ),
         );
         if (!rollSoundBufferRef.current) {
@@ -698,7 +931,9 @@ export default function DrawPage() {
     drawn,
     getAudioContext,
     isDrawing,
+    participantNumbers,
     persistDrawState,
+    pickRandomDisplayNumber,
     remaining,
     round,
     settings.participantCount,
@@ -711,6 +946,12 @@ export default function DrawPage() {
       if (event.repeat) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select")) return;
+
+      if (event.key === "Escape" && prizeMenuOpen) {
+        event.preventDefault();
+        setPrizeMenuOpen(false);
+        return;
+      }
 
       if (event.key === "m" || event.key === "M") {
         event.preventDefault();
@@ -765,6 +1006,7 @@ export default function DrawPage() {
     draw,
     enterDrawView,
     isDrawing,
+    prizeMenuOpen,
     rerollAbsentWinners,
     roundPrompt,
     toggleFullscreen,
@@ -790,13 +1032,13 @@ export default function DrawPage() {
       }}
       onPointerUp={(event) => {
         const target = event.target as HTMLElement;
-        if (prizeMenuRef.current?.open && !target.closest(".prize-menu")) {
+        if (prizeMenuOpen && !target.closest(".prize-menu")) {
           event.preventDefault();
-          prizeMenuRef.current.open = false;
+          setPrizeMenuOpen(false);
           return;
         }
         if (event.pointerType === "mouse" || roundPrompt) return;
-        if (target.closest("button, a, details, summary, .stage-toolbar")) return;
+        if (target.closest("button, a, .prize-menu, .stage-toolbar")) return;
 
         if (viewMode === "welcome") {
           event.preventDefault();
@@ -822,16 +1064,26 @@ export default function DrawPage() {
             <span className="round-modal-star" aria-hidden="true">
               ✦
             </span>
-            <p>第 {round} 輪獎池不足或已抽完</p>
-            <h2 id="round-modal-title">符合資格人員即將重新加入獎池</h2>
-            {disqualified.length > 0 && (
+            <p>第 {round} 輪所有人員均已抽畢</p>
+            <h2 id="round-modal-title">即將進行下一輪抽獎</h2>
+            {pendingSplitDraw ? (
               <p className="round-modal-note">
-                已排除 {disqualified.length} 位未出席號碼，共 {eligibleNextRoundCount} 位進入下一輪
+                本獎項尚餘 {pendingSplitDraw.totalCount - pendingSplitDraw.firstPartWinners.length}{" "}
+                名待抽；所有符合資格人員將重新加入獎池（本獎項剛抽出的{" "}
+                {pendingSplitDraw.firstPartWinners.length} 人不重複中獎）
               </p>
+            ) : disqualified.length > 0 ? (
+              <p className="round-modal-note">
+                已排除 {disqualified.length} 位未出席號碼，共 {eligibleNextRoundCount} 位重新加入獎池
+              </p>
+            ) : (
+              <p className="round-modal-note">所有人員將重新加入第 {round + 1} 輪獎池</p>
             )}
             <div className="round-modal-number">第 {round + 1} 輪</div>
             <button type="button" onClick={beginNextRound}>
-              開始第 {round + 1} 輪抽獎
+              {pendingSplitDraw
+                ? `開始第 ${round + 1} 輪，續抽剩餘 ${pendingSplitDraw.totalCount - pendingSplitDraw.firstPartWinners.length} 名`
+                : `開始第 ${round + 1} 輪抽獎`}
             </button>
           </section>
         </div>
@@ -895,33 +1147,52 @@ export default function DrawPage() {
               <span>本輪獎項</span>
               {displayedPrize ? (
                 pendingPrizes.length > 1 || (!selectedPrize && pendingPrizes.length > 0) ? (
-                  <details
+                  <div
                     ref={prizeMenuRef}
-                    className={`prize-menu ${isDrawing ? "is-disabled" : ""}`}
+                    className={`prize-menu ${prizeMenuOpen ? "is-open" : ""} ${isDrawing ? "is-disabled" : ""}`}
                   >
-                    <summary
-                      onClick={(event) => {
-                        if (isDrawing) event.preventDefault();
-                      }}
-                      aria-label="選擇待抽獎項"
-                    >
+                    <div className="prize-menu-header">
                       <PrizeName name={displayedPrize.name} />
-                      <span aria-hidden="true">⌄</span>
-                    </summary>
-                    <div className="prize-menu-options" role="listbox" aria-label="待抽獎項">
-                      {pendingPrizes.map((prize) => (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={prize.id === selectedPrizeId}
-                          onClick={() => choosePrize(prize.id)}
-                          key={prize.id}
+                      <button
+                        type="button"
+                        className="prize-menu-chevron"
+                        aria-label="展開待抽獎項選單"
+                        aria-expanded={prizeMenuOpen}
+                        aria-haspopup="listbox"
+                        disabled={isDrawing}
+                        onClick={() => setPrizeMenuOpen((open) => !open)}
+                      >
+                        <svg
+                          viewBox="0 0 20 20"
+                          width="16"
+                          height="16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
                         >
-                          {prize.name}
-                        </button>
-                      ))}
+                          <path d="M5.5 7.75 10 12.25l4.5-4.5" />
+                        </svg>
+                      </button>
                     </div>
-                  </details>
+                    {prizeMenuOpen && (
+                      <div className="prize-menu-options" role="listbox" aria-label="待抽獎項">
+                        {pendingPrizes.map((prize) => (
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={prize.id === selectedPrizeId}
+                            onClick={() => choosePrize(prize.id)}
+                            key={prize.id}
+                          >
+                            {prize.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <PrizeName name={displayedPrize.name} />
                 )
@@ -960,29 +1231,39 @@ export default function DrawPage() {
               <div
                 className={`slot-grid result-columns-${Math.min(slots.length, 5)} result-size-${slots.length === 1 ? "single" : slots.length <= 5 ? "few" : slots.length <= 10 ? "medium" : "many"}`}
               >
-                {slots.map((number, index) => (
-                  <div
-                    data-slot-index={index}
-                    className={`slot-row ${number === null ? "waiting" : rolling[index] ? "rolling" : "stopped"}`}
-                    key={index}
-                  >
-                    <span className="rank">{String(index + 1).padStart(2, "0")}</span>
-                    <div className="slot-window">
-                      <span>{number === null ? "" : String(number).padStart(3, "0")}</span>
+                {slots.map((number, index) => {
+                  const person =
+                    number !== null && !rolling[index] ? participantMap.get(number) : undefined;
+                  return (
+                    <div
+                      data-slot-index={index}
+                      className={`slot-row ${number === null ? "waiting" : rolling[index] ? "rolling" : "stopped"} ${person ? "has-person" : ""}`}
+                      key={index}
+                    >
+                      <span className="rank">{String(index + 1).padStart(2, "0")}</span>
+                      <div className="slot-window">
+                        <span>{number === null ? "" : String(number).padStart(3, "0")}</span>
+                        {person && (
+                          <em className="slot-person">
+                            {person.department ? `${person.department} ` : ""}
+                            {person.name}
+                          </em>
+                        )}
+                      </div>
+                      {number === null || rolling[index] ? (
+                        <span className="winner-label">{rolling[index] ? "抽取中" : ""}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`winner-label absent-reroll-button ${absentIndices.includes(index) ? "is-confirming" : ""}`}
+                          onClick={() => markAbsent(index)}
+                        >
+                          {absentIndices.includes(index) ? "未到重抽" : "得獎號碼"}
+                        </button>
+                      )}
                     </div>
-                    {number === null || rolling[index] ? (
-                      <span className="winner-label">{rolling[index] ? "抽取中" : ""}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`winner-label absent-reroll-button ${absentIndices.includes(index) ? "is-confirming" : ""}`}
-                        onClick={() => markAbsent(index)}
-                      >
-                        {absentIndices.includes(index) ? "未到重抽" : "得獎號碼"}
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1008,13 +1289,16 @@ export default function DrawPage() {
             }
             disabled={
               isDrawing ||
+              !hasParticipants ||
               (absentIndices.length
-                ? remaining.length < absentIndices.length
+                ? !canRerollAbsent
                 : !selectedPrize || (remaining.length === 0 && !canEnterNextRoundForSelected))
             }
           >
             <span className="button-spark">✦</span>
-            {isDrawing ? (
+            {!hasParticipants ? (
+              "抽獎名單尚未匯入"
+            ) : isDrawing ? (
               <WaveText text="幸運號碼滾動中" />
             ) : absentIndices.length ? (
               "得獎人員未出席，重新抽獎"
@@ -1034,19 +1318,27 @@ export default function DrawPage() {
             <span className="button-spark">✦</span>
           </button>
           <footer className="front-footer">
-            <span>
-              第 <strong>{round}</strong> 輪
-            </span>
-            <span>
-              尚餘 <strong>{remaining.length}</strong> 個號碼
-            </span>
-            <span>
-              尚餘 <strong>{pendingPrizes.length}</strong> 個獎項
-            </span>
-            {disqualified.length > 0 && (
+            {!hasParticipants ? (
               <span>
-                未出席排除 <strong>{disqualified.length}</strong> 人
+                <strong>抽獎名單尚未匯入</strong>（請至後台匯入人員 Excel）
               </span>
+            ) : (
+              <>
+                <span>
+                  第 <strong>{round}</strong> 輪
+                </span>
+                <span>
+                  尚餘 <strong>{remaining.length}</strong> 個號碼
+                </span>
+                <span>
+                  尚餘 <strong>{pendingPrizes.length}</strong> 個獎項
+                </span>
+                {disqualified.length > 0 && (
+                  <span>
+                    未出席排除 <strong>{disqualified.length}</strong> 人
+                  </span>
+                )}
+              </>
             )}
           </footer>
         </section>

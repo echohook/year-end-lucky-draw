@@ -11,6 +11,7 @@ import {
   type DrawResults,
   type DrawState,
   type MediaAsset,
+  type Participant,
   type Prize,
   type Settings,
 } from "../lib/types";
@@ -33,6 +34,10 @@ export default function AdminPage() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [importingParticipants, setImportingParticipants] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
+  const [showParticipantsList, setShowParticipantsList] = useState(false);
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -81,14 +86,21 @@ export default function AdminPage() {
         setCurrentUser(sessionData.username);
 
         const value = localStorage.getItem(STORAGE_KEYS.settings);
-        const [settingsResponse, assetsResponse, drawStateResponse] = await Promise.all([
-          fetch("/api/settings", { cache: "no-store" }),
-          fetch("/api/assets", { cache: "no-store" }),
-          fetch("/api/draw-state", { cache: "no-store" }),
-        ]);
+        const [settingsResponse, assetsResponse, drawStateResponse, participantsResponse] =
+          await Promise.all([
+            fetch("/api/settings", { cache: "no-store" }),
+            fetch("/api/assets", { cache: "no-store" }),
+            fetch("/api/draw-state", { cache: "no-store" }),
+            fetch("/api/participants", { cache: "no-store" }),
+          ]);
 
         if (assetsResponse.ok) {
           setAssets(((await assetsResponse.json()) as { assets: MediaAsset[] }).assets);
+        }
+        if (participantsResponse.ok) {
+          setParticipants(
+            ((await participantsResponse.json()) as { participants: Participant[] }).participants,
+          );
         }
 
         const database = (await settingsResponse.json()) as {
@@ -182,6 +194,14 @@ export default function AdminPage() {
     () => form.prizes.filter((prize) => completedPrizeSet.has(prize.id)),
     [completedPrizeSet, form.prizes],
   );
+  const participantMap = useMemo(
+    () => new Map(participants.map((item) => [item.number, item])),
+    [participants],
+  );
+  const lastParticipantNumber = useMemo(
+    () => participants.reduce((max, item) => Math.max(max, item.number), 0),
+    [participants],
+  );
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -274,6 +294,72 @@ export default function AdminPage() {
     event.target.value = "";
   }
 
+  async function importParticipantsExcel(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
+      setError("僅支援 .xlsx、.xls 或 .csv 檔案");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setError("名單檔案不可超過 2MB");
+      event.target.value = "";
+      return;
+    }
+
+    setImportingParticipants(true);
+    setError("");
+    setImportMessage("");
+    try {
+      const data = new FormData();
+      data.set("file", file);
+      const response = await fetch("/api/participants/import", { method: "POST", body: data });
+      const result = (await response.json().catch(() => ({}))) as {
+        participants?: Participant[];
+        count?: number;
+        participantCount?: number;
+        error?: string;
+      };
+      if (!response.ok || !result.participants) {
+        setError(result.error || "人員名單匯入失敗");
+        return;
+      }
+      setParticipants(result.participants);
+      if (result.participantCount) {
+        setForm((current) => {
+          const next = { ...current, participantCount: result.participantCount! };
+          localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(next));
+          return next;
+        });
+      }
+      setImportMessage(`✓ 已成功匯入 ${result.count ?? result.participants.length} 位參加抽獎人員`);
+      setShowParticipantsList(true);
+    } catch {
+      setError("無法連線至伺服器匯入名單，請稍後再試");
+    } finally {
+      setImportingParticipants(false);
+      event.target.value = "";
+    }
+  }
+
+  async function clearParticipantsList() {
+    if (!window.confirm("確定清除已匯入的人員名單？")) return;
+    try {
+      const response = await fetch("/api/participants", { method: "DELETE" });
+      if (!response.ok) {
+        setError("清除人員名單失敗");
+        return;
+      }
+      setParticipants([]);
+      setImportMessage("");
+      setShowParticipantsList(false);
+      setError("");
+    } catch {
+      setError("無法連線至伺服器清除名單");
+    }
+  }
+
   async function deleteAsset(asset: MediaAsset) {
     if (!window.confirm(`確定刪除「${asset.name}」？`)) return;
     const response = await fetch("/api/assets", {
@@ -299,6 +385,7 @@ export default function AdminPage() {
       prizes: current.prizes.map((prize) => (prize.id === id ? { ...prize, ...patch } : prize)),
     }));
     setSaved(false);
+    setError("");
   }
 
   function addPrize() {
@@ -307,6 +394,7 @@ export default function AdminPage() {
       prizes: [...current.prizes, { id: `prize-${Date.now()}`, name: "", count: 1, provider: "" }],
     }));
     setSaved(false);
+    setError("");
   }
 
   function removePrize(id: string) {
@@ -315,6 +403,7 @@ export default function AdminPage() {
       prizes: current.prizes.filter((prize) => prize.id !== id),
     }));
     setSaved(false);
+    setError("");
   }
 
   async function save() {
@@ -330,14 +419,29 @@ export default function AdminPage() {
       setError("活動主題最多輸入兩行");
       return;
     }
-    if (!form.prizes.length || form.prizes.some((prize) => !prize.name.trim())) {
-      setError("請至少新增一個獎項，並完整填寫獎項名稱");
+    if (!form.prizes.length) {
+      setError("請至少新增一個獎項");
       return;
     }
+    const emptyActiveIndex = activePrizes.findIndex((prize) => !prize.name.trim());
+    if (emptyActiveIndex !== -1) {
+      setError(
+        `第 ${String(emptyActiveIndex + 1).padStart(2, "0")} 個獎項尚未填寫「獎項名稱」，請補填或刪除該列`,
+      );
+      return;
+    }
+    if (form.prizes.some((prize) => !prize.name.trim())) {
+      setError("有獎項的「獎項名稱」為空白，請檢查所有獎項");
+      return;
+    }
+    const effectiveCount =
+      lastParticipantNumber > 0
+        ? lastParticipantNumber
+        : Math.min(999, Math.max(1, Number(form.participantCount) || 1));
     const normalized: Settings = {
       ...form,
       theme: lines.join("\n"),
-      participantCount: Math.min(999, Math.max(1, Number(form.participantCount) || 1)),
+      participantCount: effectiveCount,
       prizes: form.prizes.map((prize) => ({
         ...prize,
         name: prize.name.trim(),
@@ -345,6 +449,13 @@ export default function AdminPage() {
         count: Math.min(20, Math.max(1, Number(prize.count) || 1)),
       })),
     };
+    if (
+      participants.length > 0 &&
+      normalized.prizes.some((prize) => prize.count > participants.length)
+    ) {
+      setError(`單一獎項數量不可超過已匯入人員總數（${participants.length} 人）`);
+      return;
+    }
     if (normalized.prizes.some((prize) => prize.count > normalized.participantCount)) {
       setError("單一獎項數量不可超過參加抽獎人數");
       return;
@@ -386,7 +497,13 @@ export default function AdminPage() {
       return;
     }
 
-    const csv = buildDrawResultsCsv(form.theme, form.prizes, completedPrizeIds, drawResults);
+    const csv = buildDrawResultsCsv(
+      form.theme,
+      form.prizes,
+      completedPrizeIds,
+      drawResults,
+      participants,
+    );
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -561,54 +678,93 @@ export default function AdminPage() {
               <small>按 Enter 可換到第二行，前台會依照相同方式顯示。</small>
             </label>
 
-            <label className="admin-field participant-field">
+            <div className="admin-field participant-field">
               <span>參加抽獎人數</span>
-              <div className="participant-stepper">
-                <button
-                  type="button"
-                  aria-label="減少參加人數"
-                  onClick={() => {
-                    setForm((current) => ({
-                      ...current,
-                      participantCount: Math.max(1, current.participantCount - 1),
-                    }));
-                    setSaved(false);
-                  }}
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  min="1"
-                  max="999"
-                  value={form.participantCount}
-                  onChange={(event) => {
-                    setForm((current) => ({
-                      ...current,
-                      participantCount: Math.min(999, Math.max(1, Number(event.target.value) || 1)),
-                    }));
-                    setSaved(false);
-                  }}
-                />
-                <span>人</span>
-                <button
-                  type="button"
-                  aria-label="增加參加人數"
-                  onClick={() => {
-                    setForm((current) => ({
-                      ...current,
-                      participantCount: Math.min(999, current.participantCount + 1),
-                    }));
-                    setSaved(false);
-                  }}
-                >
-                  ＋
-                </button>
+              {lastParticipantNumber > 0 ? (
+                <div className="participant-count-display">
+                  <strong>{lastParticipantNumber}</strong>
+                  <span>人</span>
+                  <small>共匯入 {participants.length} 筆人員資料</small>
+                </div>
+              ) : (
+                <div className="participant-count-display is-empty" role="status">
+                  <strong>抽獎名單尚未匯入</strong>
+                </div>
+              )}
+              <small>請透過下方「匯入人員名單」上傳名單，系統將自動以名單序號最後一號為主。</small>
+            </div>
+
+            <div className="participant-import-box">
+              <div className="participant-import-header">
+                <div>
+                  <strong>參加抽獎人員名單（Excel 匯入）</strong>
+                  <p>
+                    {participants.length > 0
+                      ? `目前已匯入 ${participants.length} 位人員（最後一號 ${String(lastParticipantNumber).padStart(3, "0")}），前台抽獎與匯出報表將同步顯示科室與姓名。`
+                      : "請下載空白名單填入序號、科室、姓名後匯入。"}
+                  </p>
+                </div>
+                <div className="participant-import-actions">
+                  <a
+                    className="template-download-button"
+                    href="/api/participants/template"
+                    download="參加抽獎人員空白名單.xlsx"
+                  >
+                    ⬇ 下載空白名單
+                  </a>
+                  <label className="upload-button">
+                    {importingParticipants ? "匯入中…" : "⬆ 匯入人員名單"}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                      disabled={importingParticipants}
+                      onChange={(event) => void importParticipantsExcel(event)}
+                    />
+                  </label>
+                  {participants.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setShowParticipantsList((open) => !open)}
+                    >
+                      {showParticipantsList ? "收合名單" : `檢視名單（${participants.length}）`}
+                    </button>
+                  )}
+                  {participants.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => void clearParticipantsList()}
+                    >
+                      清除名單
+                    </button>
+                  )}
+                </div>
               </div>
-              <small>
-                前台號碼池會依人數產生 001 至最後一號；變更人數後，建議在活動開始前重設抽獎紀錄。
-              </small>
-            </label>
+              {importMessage && <p className="saved-message">{importMessage}</p>}
+              {showParticipantsList && participants.length > 0 && (
+                <div className="participant-table-wrap">
+                  <table className="participant-table">
+                    <thead>
+                      <tr>
+                        <th>序號</th>
+                        <th>科室</th>
+                        <th>姓名</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {participants.map((person) => (
+                        <tr key={person.number}>
+                          <td>{String(person.number).padStart(3, "0")}</td>
+                          <td>{person.department || "—"}</td>
+                          <td>{person.name}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
 
             <div className="logo-editor">
               <div className="logo-preview">
@@ -844,9 +1000,22 @@ export default function AdminPage() {
                     </div>
                     <span>{prize.count} 名</span>
                     <div className="completed-numbers" aria-label={`${prize.name}中獎號碼`}>
-                      {(drawResults[prize.id] || []).map((number) => (
-                        <b key={number}>{String(number).padStart(3, "0")}</b>
-                      ))}
+                      {(drawResults[prize.id] || []).map((number) => {
+                        const person = participantMap.get(number);
+                        return (
+                          <b
+                            key={number}
+                            title={
+                              person
+                                ? `${person.department ? `${person.department} ` : ""}${person.name}`
+                                : undefined
+                            }
+                          >
+                            {String(number).padStart(3, "0")}
+                            {person ? <small className="winner-chip-name">{person.name}</small> : null}
+                          </b>
+                        );
+                      })}
                     </div>
                   </div>
                 ))
