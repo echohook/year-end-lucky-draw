@@ -49,9 +49,6 @@ export async function PUT(request: Request) {
   if (!settings.prizes.length || settings.prizes.some((prize) => !prize.name)) {
     return Response.json({ error: "請完整填寫獎項名稱" }, { status: 400 });
   }
-  if (settings.prizes.some((prize) => prize.count > settings.participantCount)) {
-    return Response.json({ error: "單一獎項數量不可超過參加抽獎人數" }, { status: 400 });
-  }
   if (settings.theme.split("\n").filter((line) => line.trim()).length > 2) {
     return Response.json({ error: "活動主題最多輸入兩行" }, { status: 400 });
   }

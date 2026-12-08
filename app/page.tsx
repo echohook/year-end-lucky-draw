@@ -11,10 +11,10 @@ import {
   startRollingSound,
 } from "./lib/audio";
 import {
-  drawContinuationWinners,
   drawRerollReplacements,
   getEligibleCountForNewRound,
   getRemainingPool,
+  planNextRoundBatch,
   randomNumber,
   secureRandomInt,
   shouldPromptNextRound,
@@ -38,7 +38,7 @@ type DrawMode = "smart" | "sequential";
 type PendingSplitDraw = {
   prizeId: string;
   totalCount: number;
-  firstPartWinners: number[];
+  drawnSoFar: number[];
 };
 
 function PrizeName({ name }: { name: string }) {
@@ -340,9 +340,7 @@ export default function DrawPage() {
     [disqualified, hasParticipants, participantNumbers, settings.participantCount],
   );
   const canEnterNextRoundForSelected = Boolean(
-    selectedPrize &&
-      remaining.length === 0 &&
-      eligibleNextRoundCount >= selectedPrize.count,
+    selectedPrize && remaining.length === 0 && eligibleNextRoundCount > 0,
   );
   const stageStyle = useMemo(
     () =>
@@ -620,25 +618,25 @@ export default function DrawPage() {
     const nextRound = round + 1;
 
     if (pendingSplitDraw) {
-      const { prizeId, totalCount, firstPartWinners } = pendingSplitDraw;
-      const neededCount = totalCount - firstPartWinners.length;
+      const { prizeId, totalCount, drawnSoFar } = pendingSplitDraw;
+      const neededCount = totalCount - drawnSoFar.length;
       const freshPool = getRemainingPool(
         settings.participantCount,
         [],
         disqualified,
         participantNumbers,
       );
-      const secondPartWinners = drawContinuationWinners({
+      const plan = planNextRoundBatch({
         freshRoundPool: freshPool,
-        samePrizePreviousWinners: firstPartWinners,
+        samePrizePreviousWinners: drawnSoFar,
         neededCount,
       });
 
-      if (!secondPartWinners) {
+      if (!plan) {
         setRoundPrompt(false);
         setPendingSplitDraw(null);
         setIsDrawing(false);
-        setError("符合資格人數不足，無法續抽剩餘不重複名額");
+        setError("目前沒有符合資格的可抽人員");
         return;
       }
 
@@ -651,13 +649,25 @@ export default function DrawPage() {
       const audioContext = getAudioContext();
       clearTimers();
       animateRange({
-        startIndex: firstPartWinners.length,
-        winners: secondPartWinners,
+        startIndex: drawnSoFar.length,
+        winners: plan.batch,
         totalSlots: totalCount,
         audioContext,
         onComplete: () => {
-          const allWinners = [...firstPartWinners, ...secondPartWinners];
-          finishDraw(prizeId, allWinners, audioContext, nextRound, secondPartWinners);
+          const updatedWinners = [...drawnSoFar, ...plan.batch];
+          if (plan.needsAnotherRound) {
+            setDrawn(plan.batch);
+            setIsDrawing(false);
+            setPendingSplitDraw({
+              prizeId,
+              totalCount,
+              drawnSoFar: updatedWinners,
+            });
+            setRoundPrompt(true);
+            playSlotStopChime(audioContext, mutedRef.current);
+          } else {
+            finishDraw(prizeId, updatedWinners, audioContext, nextRound, plan.batch);
+          }
         },
       });
       return;
@@ -699,10 +709,8 @@ export default function DrawPage() {
   const draw = useCallback(() => {
     if (isDrawing || !selectedPrize || !hasParticipants) return;
 
-    if (selectedPrize.count > eligibleNextRoundCount) {
-      setError(
-        `符合資格人數僅 ${eligibleNextRoundCount} 人，不足以抽出 ${selectedPrize.count} 名不重複得獎者`,
-      );
+    if (eligibleNextRoundCount === 0) {
+      setError("目前沒有符合資格的可抽人員");
       return;
     }
 
@@ -738,7 +746,7 @@ export default function DrawPage() {
           setPendingSplitDraw({
             prizeId: selectedPrize.id,
             totalCount: selectedPrize.count,
-            firstPartWinners,
+            drawnSoFar: firstPartWinners,
           });
           setRoundPrompt(true);
           playSlotStopChime(audioContext, mutedRef.current);
@@ -1068,9 +1076,11 @@ export default function DrawPage() {
             <h2 id="round-modal-title">即將進行下一輪抽獎</h2>
             {pendingSplitDraw ? (
               <p className="round-modal-note">
-                本獎項尚餘 {pendingSplitDraw.totalCount - pendingSplitDraw.firstPartWinners.length}{" "}
-                名待抽；所有符合資格人員將重新加入獎池（本獎項剛抽出的{" "}
-                {pendingSplitDraw.firstPartWinners.length} 人不重複中獎）
+                本獎項尚餘 {pendingSplitDraw.totalCount - pendingSplitDraw.drawnSoFar.length}{" "}
+                名待抽；所有符合資格人員將重新加入獎池
+                {eligibleNextRoundCount >= pendingSplitDraw.totalCount
+                  ? `（本獎項已抽出的 ${pendingSplitDraw.drawnSoFar.length} 人不重複中獎）`
+                  : `（每輪依序續抽，直到 ${pendingSplitDraw.totalCount} 名全數抽畢）`}
               </p>
             ) : disqualified.length > 0 ? (
               <p className="round-modal-note">
@@ -1082,7 +1092,7 @@ export default function DrawPage() {
             <div className="round-modal-number">第 {round + 1} 輪</div>
             <button type="button" onClick={beginNextRound}>
               {pendingSplitDraw
-                ? `開始第 ${round + 1} 輪，續抽剩餘 ${pendingSplitDraw.totalCount - pendingSplitDraw.firstPartWinners.length} 名`
+                ? `開始第 ${round + 1} 輪，續抽剩餘 ${pendingSplitDraw.totalCount - pendingSplitDraw.drawnSoFar.length} 名`
                 : `開始第 ${round + 1} 輪抽獎`}
             </button>
           </section>

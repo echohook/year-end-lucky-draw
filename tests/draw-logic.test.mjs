@@ -5,6 +5,7 @@ import {
   drawRerollReplacements,
   getEligibleCountForNewRound,
   getRemainingPool,
+  planNextRoundBatch,
   randomNumber,
   secureRandomInt,
   shouldPromptNextRound,
@@ -117,6 +118,30 @@ test("drawContinuationWinners guarantees no duplicate winners across split-round
     }),
     null,
   );
+});
+
+test("planNextRoundBatch handles both zero-duplicate rollover and multi-round small pools", () => {
+  // 10 people total, 3 won in round 1, 7 still needed -> zero duplicates, finishes in round 2
+  const normal = planNextRoundBatch({
+    freshRoundPool: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    samePrizePreviousWinners: [1, 2, 3],
+    neededCount: 7,
+  });
+  assert.ok(normal);
+  assert.equal(normal.needsAnotherRound, false);
+  assert.equal(normal.batch.length, 7);
+  assert.equal(new Set([...normal.batch, 1, 2, 3]).size, 10);
+
+  // 3 people total, 3 won in round 1, 7 still needed -> draws 3 in round 2 and signals another round
+  const smallPool = planNextRoundBatch({
+    freshRoundPool: [1, 2, 3],
+    samePrizePreviousWinners: [1, 2, 3],
+    neededCount: 7,
+  });
+  assert.ok(smallPool);
+  assert.equal(smallPool.needsAnotherRound, true);
+  assert.equal(smallPool.batch.length, 3);
+  assert.equal(new Set(smallPool.batch).size, 3);
 });
 
 test("drawRerollReplacements never duplicates same-prize winners and supports end-of-round rollover", () => {

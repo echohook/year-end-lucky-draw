@@ -68,17 +68,17 @@ export const MAX_PARTICIPANTS = 999;
 export const MAX_PRIZE_COUNT = 20;
 export const MAX_PRIZES = 100;
 
-export function validNumbers(value: unknown, total: number): number[] {
+export function validNumberSequence(value: unknown, total: number): number[] {
   if (!Array.isArray(value)) return [];
   const cap = Math.min(MAX_PARTICIPANTS, Math.max(1, Math.floor(total) || DEFAULTS.participantCount));
-  return [
-    ...new Set(
-      value.filter(
-        (num): num is number =>
-          typeof num === "number" && Number.isInteger(num) && num >= 1 && num <= cap,
-      ),
-    ),
-  ];
+  return value.filter(
+    (num): num is number =>
+      typeof num === "number" && Number.isInteger(num) && num >= 1 && num <= cap,
+  );
+}
+
+export function validNumbers(value: unknown, total: number): number[] {
+  return [...new Set(validNumberSequence(value, total))];
 }
 
 export function normalizeSettings(payload: Partial<Settings> & Record<string, unknown>): Settings {
@@ -157,7 +157,7 @@ export function normalizeDrawState(
   const rawResults = raw.drawResults && typeof raw.drawResults === "object" ? raw.drawResults : {};
   const drawResults: DrawResults = {};
   for (const id of filteredCompleted) {
-    const nums = validNumbers((rawResults as Record<string, unknown>)[id], participantCount);
+    const nums = validNumberSequence((rawResults as Record<string, unknown>)[id], participantCount);
     if (nums.length > 0) {
       drawResults[id] = nums;
     }

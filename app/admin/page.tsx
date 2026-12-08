@@ -449,14 +449,7 @@ export default function AdminPage() {
         count: Math.min(20, Math.max(1, Number(prize.count) || 1)),
       })),
     };
-    if (
-      participants.length > 0 &&
-      normalized.prizes.some((prize) => prize.count > participants.length)
-    ) {
-      setError(`單一獎項數量不可超過已匯入人員總數（${participants.length} 人）`);
-      return;
-    }
-    if (normalized.prizes.some((prize) => prize.count > normalized.participantCount)) {
+    if (normalized.prizes.some((prize) => prize.count > normalized.participantCount) && participants.length === 0) {
       setError("單一獎項數量不可超過參加抽獎人數");
       return;
     }
@@ -1000,11 +993,11 @@ export default function AdminPage() {
                     </div>
                     <span>{prize.count} 名</span>
                     <div className="completed-numbers" aria-label={`${prize.name}中獎號碼`}>
-                      {(drawResults[prize.id] || []).map((number) => {
+                      {(drawResults[prize.id] || []).map((number, idx) => {
                         const person = participantMap.get(number);
                         return (
                           <b
-                            key={number}
+                            key={`${number}-${idx}`}
                             title={
                               person
                                 ? `${person.department ? `${person.department} ` : ""}${person.name}`

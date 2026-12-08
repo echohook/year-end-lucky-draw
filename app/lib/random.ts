@@ -92,9 +92,52 @@ export function shouldPromptNextRound(params: {
 }
 
 /**
- * Draw remaining winners for the same prize after starting a new round,
- * guaranteeing no overlap with winners already drawn in the previous round
- * for this same prize.
+ * Plan the next batch of winners for a split-round draw after starting a new round:
+ * 1. If enough non-duplicate candidates exist to finish the prize, strictly exclude
+ *    everyone who already won this same prize (zero same-prize duplicates).
+ * 2. If the fresh round pool can finish the prize but requires some prior winners,
+ *    prioritize all non-duplicate candidates first, then fill the rest without
+ *    repeating anyone within this new round.
+ * 3. If even the entire fresh round pool is smaller than `neededCount` (e.g. 3 people
+ *    drawing a 10-winner prize), draw the entire fresh round pool now and signal
+ *    `needsAnotherRound: true` so the host is prompted again for the following round.
+ */
+export function planNextRoundBatch(params: {
+  freshRoundPool: readonly number[];
+  samePrizePreviousWinners: readonly number[];
+  neededCount: number;
+}): { batch: number[]; needsAnotherRound: boolean } | null {
+  const { freshRoundPool, samePrizePreviousWinners, neededCount } = params;
+  if (freshRoundPool.length === 0 || neededCount <= 0) return null;
+
+  const prevSet = new Set(samePrizePreviousWinners);
+  const nonDuplicates = freshRoundPool.filter((n) => !prevSet.has(n));
+
+  if (nonDuplicates.length >= neededCount) {
+    return {
+      batch: shuffled(nonDuplicates).slice(0, neededCount),
+      needsAnotherRound: false,
+    };
+  }
+
+  if (freshRoundPool.length >= neededCount) {
+    const alreadyWonInFresh = freshRoundPool.filter((n) => prevSet.has(n));
+    const batch = [
+      ...shuffled(nonDuplicates),
+      ...shuffled(alreadyWonInFresh).slice(0, neededCount - nonDuplicates.length),
+    ];
+    return { batch, needsAnotherRound: false };
+  }
+
+  // Entire fresh round pool is smaller than remaining slots -> exhaust this round too.
+  return {
+    batch: shuffled(freshRoundPool),
+    needsAnotherRound: true,
+  };
+}
+
+/**
+ * Legacy helper alias kept for strict single-rollover non-duplicate checks.
  */
 export function drawContinuationWinners(params: {
   freshRoundPool: readonly number[];
