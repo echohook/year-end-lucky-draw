@@ -133,7 +133,6 @@ export default function AdminPage() {
           setDrawResults(state.drawResults);
           setDisqualified(state.disqualified);
         } else {
-          // Legacy localStorage fallback
           const completed = localStorage.getItem(STORAGE_KEYS.completedPrizes);
           const savedDrawn = localStorage.getItem(STORAGE_KEYS.drawn);
           const savedResults = localStorage.getItem(STORAGE_KEYS.drawResults);
@@ -449,7 +448,10 @@ export default function AdminPage() {
         count: Math.min(20, Math.max(1, Number(prize.count) || 1)),
       })),
     };
-    if (normalized.prizes.some((prize) => prize.count > normalized.participantCount) && participants.length === 0) {
+    if (
+      normalized.prizes.some((prize) => prize.count > normalized.participantCount) &&
+      participants.length === 0
+    ) {
       setError("單一獎項數量不可超過參加抽獎人數");
       return;
     }
@@ -568,7 +570,7 @@ export default function AdminPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setPasswordMessage("✓ 密碼已更新，其他裝置的登入工作階段已自動登出");
+      setPasswordMessage("✓ 密碼已更新，其他裝置已自動登出");
     } catch {
       setPasswordError("無法連線至伺服器，請稍後再試");
     } finally {
@@ -629,280 +631,334 @@ export default function AdminPage() {
   }
 
   return (
-    <main className="admin-page">
-      <section className="admin-card">
-        <div className="admin-heading">
+    <main className="admin-page admin-dashboard">
+      <div className="admin-shell">
+        <header className="admin-topbar">
           <div>
-            <p>EVENT CONTROL</p>
+            <p className="admin-kicker">EVENT CONTROL CENTER</p>
             <h1>抽獎後台設定</h1>
-            <span>
-              目前登入：{currentUser}　｜　系統版本 v{APP_VERSION}　｜　目前輪次：第 {round} 輪
-            </span>
+            <div className="admin-meta-pills">
+              <span>管理員：{currentUser}</span>
+              <span>系統版本 v{APP_VERSION}</span>
+            </div>
           </div>
           <div className="admin-heading-actions">
-            <button className="header-action-button" onClick={logout}>
+            <Link className="header-action-button is-primary" href="/">
+              前往抽獎舞台 →
+            </Link>
+            <button type="button" className="header-action-button" onClick={() => void logout()}>
               登出
             </button>
-            <Link className="header-action-button" href="/">
-              返回抽獎前台 →
-            </Link>
           </div>
-        </div>
+        </header>
 
-        <div className="admin-section">
-          <div className="section-number">01</div>
-          <div className="section-content">
-            <h2>活動資訊</h2>
-            <p>設定前台最上方顯示的 Logo 與兩行活動主題。</p>
-            <label className="admin-field">
-              <span>活動主題（最多兩行）</span>
-              <textarea
-                rows={2}
-                maxLength={60}
-                value={form.theme}
-                onChange={(e) => {
-                  if (e.target.value.split("\n").length <= 2) {
-                    setForm({ ...form, theme: e.target.value });
-                  }
-                  setSaved(false);
-                }}
-                placeholder={"第一行活動主題\n第二行活動主題"}
-              />
-              <small>按 Enter 可換到第二行，前台會依照相同方式顯示。</small>
-            </label>
+        <section className="admin-kpi-grid" aria-label="活動即時概況">
+          <article className={`kpi-card ${lastParticipantNumber === 0 ? "is-warning" : ""}`}>
+            <span className="kpi-label">參加抽獎人數</span>
+            <strong className="kpi-value">
+              {lastParticipantNumber > 0 ? `${lastParticipantNumber} 人` : "尚未匯入"}
+            </strong>
+            <small>
+              {participants.length > 0
+                ? `共匯入 ${participants.length} 筆人員資料`
+                : "請至下方匯入 Excel 名單"}
+            </small>
+          </article>
+          <article className="kpi-card">
+            <span className="kpi-label">獎項開獎進度</span>
+            <strong className="kpi-value">
+              {completedPrizes.length} / {form.prizes.length}
+            </strong>
+            <small>尚餘 {activePrizes.length} 個待抽獎項</small>
+          </article>
+          <article className="kpi-card">
+            <span className="kpi-label">目前抽獎輪次</span>
+            <strong className="kpi-value">第 {round} 輪</strong>
+            <small>雲端 D1 即時同步中</small>
+          </article>
+          <article className="kpi-card">
+            <span className="kpi-label">未出席排除人數</span>
+            <strong className="kpi-value">{disqualified.length} 人</strong>
+            <small>跨輪維持排除資格</small>
+          </article>
+        </section>
 
-            <div className="admin-field participant-field">
-              <span>參加抽獎人數</span>
-              {lastParticipantNumber > 0 ? (
-                <div className="participant-count-display">
-                  <strong>{lastParticipantNumber}</strong>
-                  <span>人</span>
-                  <small>共匯入 {participants.length} 筆人員資料</small>
-                </div>
-              ) : (
-                <div className="participant-count-display is-empty" role="status">
-                  <strong>抽獎名單尚未匯入</strong>
-                </div>
-              )}
-              <small>請透過下方「匯入人員名單」上傳名單，系統將自動以名單序號最後一號為主。</small>
+        {/* Section 01: Theme & Visual Assets */}
+        <section className="admin-panel-card">
+          <div className="panel-card-header">
+            <span className="panel-badge">01</span>
+            <div>
+              <h2>活動主題與舞台視覺</h2>
+              <p>設定迎賓主畫面與抽獎舞台的活動標題、單位 Logo 與背景圖片。</p>
             </div>
+          </div>
 
-            <div className="participant-import-box">
-              <div className="participant-import-header">
-                <div>
-                  <strong>參加抽獎人員名單（Excel 匯入）</strong>
-                  <p>
-                    {participants.length > 0
-                      ? `目前已匯入 ${participants.length} 位人員（最後一號 ${String(lastParticipantNumber).padStart(3, "0")}），前台抽獎與匯出報表將同步顯示科室與姓名。`
-                      : "請下載空白名單填入序號、科室、姓名後匯入。"}
-                  </p>
+          <label className="admin-field">
+            <span>活動主題（最多兩行）</span>
+            <textarea
+              rows={2}
+              maxLength={60}
+              value={form.theme}
+              onChange={(e) => {
+                if (e.target.value.split("\n").length <= 2) {
+                  setForm({ ...form, theme: e.target.value });
+                }
+                setSaved(false);
+              }}
+              placeholder={"第一行活動主題\n第二行活動主題"}
+            />
+            <small>按 Enter 可換到第二行，前台迎賓畫面會依照相同斷行方式呈現。</small>
+          </label>
+
+          <div className="media-two-col">
+            <div className="media-subcard">
+              <h3>活動 Logo</h3>
+              <div className="media-editor-body">
+                <div className="logo-preview">
+                  {form.logo ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img src={form.logo} alt="Logo 預覽" />
+                  ) : (
+                    <div>
+                      <strong>福</strong>
+                      <span>預設 Logo</span>
+                    </div>
+                  )}
                 </div>
-                <div className="participant-import-actions">
-                  <a
-                    className="template-download-button"
-                    href="/api/participants/template"
-                    download="參加抽獎人員空白名單.xlsx"
-                  >
-                    ⬇ 下載空白名單
-                  </a>
+                <div className="media-editor-controls">
                   <label className="upload-button">
-                    {importingParticipants ? "匯入中…" : "⬆ 匯入人員名單"}
+                    選擇 Logo
                     <input
                       type="file"
-                      accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
-                      disabled={importingParticipants}
-                      onChange={(event) => void importParticipantsExcel(event)}
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={chooseLogo}
                     />
                   </label>
-                  {participants.length > 0 && (
+                  <p>支援 PNG、JPG、WebP、GIF（小於 1MB），建議使用透明背景 PNG。</p>
+                  {form.logo && (
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => setShowParticipantsList((open) => !open)}
+                      onClick={() => {
+                        setForm({ ...form, logo: "" });
+                        setSaved(false);
+                      }}
                     >
-                      {showParticipantsList ? "收合名單" : `檢視名單（${participants.length}）`}
-                    </button>
-                  )}
-                  {participants.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => void clearParticipantsList()}
-                    >
-                      清除名單
+                      恢復預設 Logo
                     </button>
                   )}
                 </div>
               </div>
-              {importMessage && <p className="saved-message">{importMessage}</p>}
-              {showParticipantsList && participants.length > 0 && (
-                <div className="participant-table-wrap">
-                  <table className="participant-table">
-                    <thead>
-                      <tr>
-                        <th>序號</th>
-                        <th>科室</th>
-                        <th>姓名</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {participants.map((person) => (
-                        <tr key={person.number}>
-                          <td>{String(person.number).padStart(3, "0")}</td>
-                          <td>{person.department || "—"}</td>
-                          <td>{person.name}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              {logoAssets.length > 0 && (
+                <div className="asset-library" aria-label="已上傳 Logo">
+                  {logoAssets.map((asset) => (
+                    <div
+                      className={form.logo === asset.url ? "asset-card is-selected" : "asset-card"}
+                      key={asset.id}
+                    >
+                      <button
+                        type="button"
+                        className="asset-select"
+                        onClick={() => {
+                          setForm((current) => ({ ...current, logo: asset.url }));
+                          setSaved(false);
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={asset.url} alt={asset.name} />
+                      </button>
+                      <small title={asset.name}>{asset.name}</small>
+                      <button
+                        type="button"
+                        className="asset-delete"
+                        onClick={() => void deleteAsset(asset)}
+                      >
+                        刪除
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
 
-            <div className="logo-editor">
-              <div className="logo-preview">
-                {form.logo ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src={form.logo} alt="Logo 預覽" />
-                ) : (
-                  <div>
-                    <strong>福</strong>
-                    <span>預設 Logo</span>
-                  </div>
-                )}
-              </div>
-              <div>
-                <label className="upload-button">
-                  選擇 Logo
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={chooseLogo}
-                  />
-                </label>
-                <p>正式 Logo 提供後可在此替換，支援 PNG、JPG、WebP、GIF，檔案小於 1MB。</p>
-                {form.logo && (
-                  <button
-                    className="text-button"
-                    onClick={() => {
-                      setForm({ ...form, logo: "" });
-                      setSaved(false);
-                    }}
-                  >
-                    恢復預設 Logo
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {logoAssets.length > 0 && (
-              <div className="asset-library" aria-label="已上傳 Logo">
-                {logoAssets.map((asset) => (
-                  <div
-                    className={form.logo === asset.url ? "asset-card is-selected" : "asset-card"}
-                    key={asset.id}
-                  >
+            <div className="media-subcard">
+              <h3>舞台背景圖片</h3>
+              <div className="media-editor-body">
+                <div
+                  className="background-preview"
+                  style={
+                    form.background ? { backgroundImage: `url(${form.background})` } : undefined
+                  }
+                >
+                  <span>{form.background ? "背景預覽" : "預設紅金背景"}</span>
+                </div>
+                <div className="media-editor-controls">
+                  <label className="upload-button">
+                    選擇背景
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={chooseBackground}
+                    />
+                  </label>
+                  <p>自動等比填滿前台滿版畫面，支援 PNG、JPG、WebP（小於 1MB）。</p>
+                  {form.background && (
                     <button
                       type="button"
-                      className="asset-select"
+                      className="text-button"
                       onClick={() => {
-                        setForm((current) => ({ ...current, logo: asset.url }));
+                        setForm({ ...form, background: "" });
                         setSaved(false);
                       }}
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={asset.url} alt={asset.name} />
+                      恢復預設背景
                     </button>
-                    <small title={asset.name}>{asset.name}</small>
-                    <button
-                      type="button"
-                      className="asset-delete"
-                      onClick={() => void deleteAsset(asset)}
+                  )}
+                </div>
+              </div>
+              {backgroundAssets.length > 0 && (
+                <div className="asset-library" aria-label="已上傳背景">
+                  {backgroundAssets.map((asset) => (
+                    <div
+                      className={
+                        form.background === asset.url ? "asset-card is-selected" : "asset-card"
+                      }
+                      key={asset.id}
                     >
-                      刪除
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="background-editor">
-              <div
-                className="background-preview"
-                style={form.background ? { backgroundImage: `url(${form.background})` } : undefined}
-              >
-                <span>{form.background ? "背景預覽" : "預設背景"}</span>
-              </div>
-              <div>
-                <label className="upload-button">
-                  選擇背景
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={chooseBackground}
-                  />
-                </label>
-                <p>背景會自動填滿前台畫面，支援 PNG、JPG、WebP，檔案小於 1MB。</p>
-                {form.background && (
-                  <button
-                    className="text-button"
-                    onClick={() => {
-                      setForm({ ...form, background: "" });
-                      setSaved(false);
-                    }}
-                  >
-                    恢復預設背景
-                  </button>
-                )}
-              </div>
+                      <button
+                        type="button"
+                        className="asset-select"
+                        onClick={() => {
+                          setForm((current) => ({ ...current, background: asset.url }));
+                          setSaved(false);
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={asset.url} alt={asset.name} />
+                      </button>
+                      <small title={asset.name}>{asset.name}</small>
+                      <button
+                        type="button"
+                        className="asset-delete"
+                        onClick={() => void deleteAsset(asset)}
+                      >
+                        刪除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-
-            {backgroundAssets.length > 0 && (
-              <div className="asset-library" aria-label="已上傳背景">
-                {backgroundAssets.map((asset) => (
-                  <div
-                    className={
-                      form.background === asset.url ? "asset-card is-selected" : "asset-card"
-                    }
-                    key={asset.id}
-                  >
-                    <button
-                      type="button"
-                      className="asset-select"
-                      onClick={() => {
-                        setForm((current) => ({ ...current, background: asset.url }));
-                        setSaved(false);
-                      }}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={asset.url} alt={asset.name} />
-                    </button>
-                    <small title={asset.name}>{asset.name}</small>
-                    <button
-                      type="button"
-                      className="asset-delete"
-                      onClick={() => void deleteAsset(asset)}
-                    >
-                      刪除
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
-        </div>
+        </section>
 
-        <div className="admin-section">
-          <div className="section-number">02</div>
-          <div className="section-content">
-            <div className="section-title-row">
+        {/* Section 02: Participants Excel Management */}
+        <section className="admin-panel-card">
+          <div className="panel-card-header">
+            <span className="panel-badge">02</span>
+            <div>
+              <h2>參加抽獎人員名單</h2>
+              <p>下載空白 Excel 填寫序號、科室、姓名後匯入；人數自動以名單最後一號為主。</p>
+            </div>
+          </div>
+
+          <div className="participant-status-bar">
+            {lastParticipantNumber > 0 ? (
+              <div className="participant-count-display">
+                <strong>{lastParticipantNumber}</strong>
+                <span>人</span>
+                <small>共匯入 {participants.length} 筆人員資料</small>
+              </div>
+            ) : (
+              <div className="participant-count-display is-empty" role="status">
+                <strong>抽獎名單尚未匯入</strong>
+              </div>
+            )}
+
+            <div className="participant-import-actions">
+              <a
+                className="template-download-button"
+                href="/api/participants/template"
+                download="參加抽獎人員空白名單.xlsx"
+              >
+                ⬇ 下載空白名單
+              </a>
+              <label className="upload-button">
+                {importingParticipants ? "匯入中…" : "⬆ 匯入人員名單"}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                  disabled={importingParticipants}
+                  onChange={(event) => void importParticipantsExcel(event)}
+                />
+              </label>
+              {participants.length > 0 && (
+                <button
+                  type="button"
+                  className="refresh-button"
+                  onClick={() => setShowParticipantsList((open) => !open)}
+                >
+                  {showParticipantsList ? "收合名單" : `檢視名單（${participants.length}）`}
+                </button>
+              )}
+              {participants.length > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => void clearParticipantsList()}
+                >
+                  清除名單
+                </button>
+              )}
+            </div>
+          </div>
+
+          {importMessage && <p className="saved-message import-feedback">{importMessage}</p>}
+
+          {showParticipantsList && participants.length > 0 && (
+            <div className="participant-table-wrap">
+              <table className="participant-table">
+                <thead>
+                  <tr>
+                    <th>序號</th>
+                    <th>科室</th>
+                    <th>姓名</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {participants.map((person) => (
+                    <tr key={person.number}>
+                      <td>{String(person.number).padStart(3, "0")}</td>
+                      <td>{person.department || "—"}</td>
+                      <td>{person.name}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Section 03: Prizes & Completed Results */}
+        <section className="admin-panel-card">
+          <div className="panel-card-header panel-card-header-split">
+            <div className="panel-header-left">
+              <span className="panel-badge">03</span>
               <div>
-                <h2>獎項設定</h2>
-                <p>可新增多個獎項；前台可選擇本輪要抽出的獎項。</p>
+                <h2>獎項設定與得獎紀錄</h2>
+                <p>設定待抽獎項與名額，並即時檢視與匯出已開獎名單。</p>
               </div>
             </div>
-            <div className="prize-editor-list">
-              {activePrizes.map((prize, index) => (
+            <button type="button" className="add-prize-button" onClick={addPrize}>
+              ＋ 新增獎項
+            </button>
+          </div>
+
+          <div className="prize-editor-list">
+            {activePrizes.length === 0 ? (
+              <p className="empty-completed-hint">目前沒有待抽獎項，可點擊右上方「＋ 新增獎項」加入。</p>
+            ) : (
+              activePrizes.map((prize, index) => (
                 <div className="prize-editor-row" key={prize.id}>
                   <span className="prize-index">{String(index + 1).padStart(2, "0")}</span>
                   <label className="admin-field">
@@ -941,6 +997,7 @@ export default function AdminPage() {
                     </div>
                   </label>
                   <button
+                    type="button"
                     className="remove-prize-button"
                     onClick={() => removePrize(prize.id)}
                     disabled={form.prizes.length === 1}
@@ -948,93 +1005,93 @@ export default function AdminPage() {
                     刪除
                   </button>
                 </div>
-              ))}
-            </div>
-            <div className="add-prize-actions">
-              <button className="add-prize-button" onClick={addPrize}>
-                ＋ 新增獎項
-              </button>
-            </div>
-
-            <div className="completed-prizes">
-              <div className="completed-heading">
-                <div>
-                  <h3>已抽項目（雲端即時同步）</h3>
-                  <p>
-                    中獎號碼會即時同步至資料庫，支援跨裝置檢核與匯出。
-                    {disqualified.length > 0 &&
-                      `｜已排除未出席號碼：${disqualified.map((n) => String(n).padStart(3, "0")).join("、")}`}
-                  </p>
-                </div>
-                <div className="completed-heading-actions">
-                  <button
-                    type="button"
-                    className="refresh-button"
-                    disabled={refreshingResults}
-                    onClick={() => void syncDrawStateFromServer(form.participantCount, form.prizes)}
-                  >
-                    {refreshingResults ? "同步中…" : "重新整理名單"}
-                  </button>
-                  {completedPrizes.length > 0 && (
-                    <button type="button" className="export-button" onClick={exportCsv}>
-                      匯出 CSV（Excel 相容）
-                    </button>
-                  )}
-                </div>
-              </div>
-              {completedPrizes.length === 0 ? (
-                <p className="empty-completed-hint">目前尚未抽出任何獎項。</p>
-              ) : (
-                completedPrizes.map((prize) => (
-                  <div className="completed-prize" key={prize.id}>
-                    <div>
-                      <strong>{prize.name}</strong>
-                      <small>{prize.provider || "未填寫提供單位／人"}</small>
-                    </div>
-                    <span>{prize.count} 名</span>
-                    <div className="completed-numbers" aria-label={`${prize.name}中獎號碼`}>
-                      {(drawResults[prize.id] || []).map((number, idx) => {
-                        const person = participantMap.get(number);
-                        return (
-                          <b
-                            key={`${number}-${idx}`}
-                            title={
-                              person
-                                ? `${person.department ? `${person.department} ` : ""}${person.name}`
-                                : undefined
-                            }
-                          >
-                            {String(number).padStart(3, "0")}
-                            {person ? <small className="winner-chip-name">{person.name}</small> : null}
-                          </b>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+              ))
+            )}
           </div>
-        </div>
 
-        <div className="admin-section">
-          <div className="section-number">03</div>
-          <div className="section-content">
-            <h2>重設抽獎</h2>
-            <p>
-              清除雲端與本機所有已抽獎項、中獎號碼與未出席名單，並恢復第 1 輪完整號碼池。活動設定不會被刪除。
-            </p>
+          <div className="completed-prizes">
+            <div className="completed-heading">
+              <div>
+                <h3>已抽項目（雲端即時同步）</h3>
+                <p>
+                  中獎號碼即時同步至資料庫，支援跨裝置檢核與匯出。
+                  {disqualified.length > 0 &&
+                    `｜已排除未出席號碼：${disqualified.map((n) => String(n).padStart(3, "0")).join("、")}`}
+                </p>
+              </div>
+              <div className="completed-heading-actions">
+                <button
+                  type="button"
+                  className="refresh-button"
+                  disabled={refreshingResults}
+                  onClick={() => void syncDrawStateFromServer(form.participantCount, form.prizes)}
+                >
+                  {refreshingResults ? "同步中…" : "重新整理名單"}
+                </button>
+                {completedPrizes.length > 0 && (
+                  <button type="button" className="export-button" onClick={exportCsv}>
+                    匯出 CSV（Excel 相容）
+                  </button>
+                )}
+              </div>
+            </div>
+            {completedPrizes.length === 0 ? (
+              <p className="empty-completed-hint">目前尚未抽出任何獎項。</p>
+            ) : (
+              completedPrizes.map((prize) => (
+                <div className="completed-prize" key={prize.id}>
+                  <div>
+                    <strong>{prize.name}</strong>
+                    <small>{prize.provider || "未填寫提供單位／人"}</small>
+                  </div>
+                  <span>{prize.count} 名</span>
+                  <div className="completed-numbers" aria-label={`${prize.name}中獎號碼`}>
+                    {(drawResults[prize.id] || []).map((number, idx) => {
+                      const person = participantMap.get(number);
+                      return (
+                        <b
+                          key={`${number}-${idx}`}
+                          title={
+                            person
+                              ? `${person.department ? `${person.department} ` : ""}${person.name}`
+                              : undefined
+                          }
+                        >
+                          {String(number).padStart(3, "0")}
+                          {person ? <small className="winner-chip-name">{person.name}</small> : null}
+                        </b>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* Section 04: Maintenance & Security (2-column) */}
+        <section className="admin-two-col-footer">
+          <article className="admin-panel-card is-danger-card">
+            <div className="panel-card-header">
+              <span className="panel-badge is-danger">04</span>
+              <div>
+                <h2>重設抽獎紀錄</h2>
+                <p>清除雲端與本機所有中獎號碼與未出席名單，恢復第 1 輪。活動設定與人員名單保留。</p>
+              </div>
+            </div>
             <div className="reset-actions">
               <button
+                type="button"
                 className={
                   resetPending ? "admin-reset-button is-confirming" : "admin-reset-button"
                 }
                 onClick={() => void resetDraw()}
               >
-                {resetPending ? "確認重設" : "重設抽獎"}
+                {resetPending ? "確認重設所有紀錄" : "重設抽獎"}
               </button>
               {resetPending && (
                 <button
+                  type="button"
                   className="cancel-reset-button"
                   onClick={() => {
                     setResetPending(false);
@@ -1046,15 +1103,17 @@ export default function AdminPage() {
               )}
               {resetDone && <span className="saved-message">✓ 雲端與本機抽獎紀錄已重設</span>}
             </div>
-          </div>
-        </div>
+          </article>
 
-        <div className="admin-section">
-          <div className="section-number">04</div>
-          <div className="section-content">
-            <h2>帳號安全</h2>
-            <p>定期更新管理員密碼；變更成功後將自動登出其他裝置的登入狀態。</p>
-            <form className="password-form" onSubmit={(e) => void changePassword(e)}>
+          <article className="admin-panel-card">
+            <div className="panel-card-header">
+              <span className="panel-badge">05</span>
+              <div>
+                <h2>帳號安全（變更密碼）</h2>
+                <p>更新管理員密碼後，其他裝置的登入工作階段將自動登出。</p>
+              </div>
+            </div>
+            <form className="password-form-stacked" onSubmit={(e) => void changePassword(e)}>
               <label className="admin-field">
                 <span>目前密碼</span>
                 <input
@@ -1064,24 +1123,26 @@ export default function AdminPage() {
                   onChange={(e) => setCurrentPassword(e.target.value)}
                 />
               </label>
-              <label className="admin-field">
-                <span>新密碼（至少 8 碼）</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                />
-              </label>
-              <label className="admin-field">
-                <span>確認新密碼</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                />
-              </label>
+              <div className="password-pair">
+                <label className="admin-field">
+                  <span>新密碼（至少 8 碼）</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>確認新密碼</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                  />
+                </label>
+              </div>
               <div className="password-form-actions">
                 <button type="submit" className="add-prize-button" disabled={passwordBusy}>
                   {passwordBusy ? "更新中…" : "更新管理員密碼"}
@@ -1094,29 +1155,34 @@ export default function AdminPage() {
                 )}
               </div>
             </form>
-          </div>
-        </div>
+          </article>
+        </section>
+      </div>
 
-        {error && (
-          <p className="admin-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="admin-actions">
-          <button className="save-button" onClick={() => void save()}>
-            儲存並套用設定
-          </button>
-          {saved && <span className="saved-message">✓ 設定已套用至抽獎前台</span>}
-          <div className="admin-bottom-links">
-            <button className="save-button" onClick={() => void logout()}>
-              登出
-            </button>
-            <Link className="bottom-front-link" href="/">
-              返回抽獎前台 →
+      {/* Sticky Save Bar */}
+      <div className="admin-sticky-bar">
+        <div className="admin-sticky-inner">
+          <div className="admin-sticky-status">
+            {error ? (
+              <span className="admin-error" role="alert">
+                {error}
+              </span>
+            ) : saved ? (
+              <span className="saved-message">✓ 設定已儲存並套用至抽獎舞台</span>
+            ) : (
+              <span className="sticky-hint">修改活動主題、圖片或獎項後，請點擊右側儲存套用</span>
+            )}
+          </div>
+          <div className="admin-sticky-actions">
+            <Link className="header-action-button" href="/">
+              返回抽獎舞台 →
             </Link>
+            <button type="button" className="save-button" onClick={() => void save()}>
+              儲存並套用設定
+            </button>
           </div>
         </div>
-      </section>
+      </div>
     </main>
   );
 }
