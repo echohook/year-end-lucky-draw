@@ -140,8 +140,9 @@ button,input,textarea,select { font:inherit; } button { cursor:pointer; } button
 .participant-import-header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
 .participant-import-header strong{display:block;color:#462221;font-size:14px}
 .participant-import-header p{margin:4px 0 0;color:#8b7d76;font-size:12px;line-height:1.5}
-.participant-import-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.template-download-button{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid #8c2026;border-radius:8px;color:#8c2026;background:#fff;font-size:13px;font-weight:800;text-decoration:none}
+.participant-import-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+.participant-import-actions .upload-button{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;line-height:1}
+.template-download-button{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border:1px solid #8c2026;border-radius:8px;color:#8c2026;background:#fff;font-size:13px;font-weight:800;text-decoration:none;line-height:1}
 .template-download-button:hover{background:#fff6f2}
 .participant-table-wrap{max-height:240px;overflow:auto;margin-top:14px;border:1px solid #e7ddd3;border-radius:10px;background:#fff}
 .participant-table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
