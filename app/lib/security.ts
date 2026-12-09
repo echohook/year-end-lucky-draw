@@ -1,4 +1,5 @@
-export const PBKDF2_ITERATIONS = 210_000;
+// Cloudflare Workers Web Crypto PBKDF2 supports up to 100,000 iterations.
+export const PBKDF2_ITERATIONS = 100_000;
 export const DUMMY_SALT = "00112233445566778899aabbccddeeff";
 export const DUMMY_HASH = "0".repeat(64);
 
