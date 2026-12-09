@@ -38,6 +38,7 @@ export const mediaAssets = sqliteTable("media_assets", {
   name: text("name").notNull(),
   contentType: text("content_type").notNull(),
   size: integer("size").notNull(),
+  dataBase64: text("data_base64").notNull().default(""),
   createdAt: integer("created_at").notNull(),
 });
 

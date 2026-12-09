@@ -6,6 +6,15 @@ import { detectImageMime, isSameOrigin, isValidUuid, readJsonBody, requireSessio
 const validKinds = new Set(["logo", "background"]);
 const MAX_UPLOAD_BYTES = 1024 * 1024;
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export async function GET(request: Request) {
   if (!await requireSession(request)) {
     return Response.json({ error: "請先登入後台" }, { status: 401 });
@@ -57,7 +66,8 @@ export async function POST(request: Request) {
     return Response.json({ error: "圖片檔案不可為空或超過 1MB" }, { status: 400 });
   }
 
-  const detectedMime = detectImageMime(new Uint8Array(buffer));
+  const bytes = new Uint8Array(buffer);
+  const detectedMime = detectImageMime(bytes);
   const allowed =
     kind === "logo"
       ? ["image/png", "image/jpeg", "image/webp", "image/gif"]
@@ -68,7 +78,13 @@ export async function POST(request: Request) {
 
   const id = crypto.randomUUID();
   const safeName = file.name.slice(0, 120) || `${kind}.${detectedMime.split("/")[1]}`;
-  await env.BUCKET.put(`media/${id}`, buffer, { httpMetadata: { contentType: detectedMime } });
+  let dataBase64 = "";
+
+  if (env.BUCKET) {
+    await env.BUCKET.put(`media/${id}`, buffer, { httpMetadata: { contentType: detectedMime } });
+  } else {
+    dataBase64 = bytesToBase64(bytes);
+  }
 
   const db = getDb();
   await db.insert(mediaAssets).values({
@@ -77,6 +93,7 @@ export async function POST(request: Request) {
     name: safeName,
     contentType: detectedMime,
     size: buffer.byteLength,
+    dataBase64,
     createdAt: Date.now(),
   });
 
@@ -104,10 +121,11 @@ export async function DELETE(request: Request) {
 
   const db = getDb();
   const assetUrl = `/api/assets/file/${id}`;
-  await env.BUCKET.delete(`media/${id}`);
+  if (env.BUCKET) {
+    await env.BUCKET.delete(`media/${id}`);
+  }
   await db.delete(mediaAssets).where(eq(mediaAssets.id, id));
 
-  // Clear references in app_settings if the deleted asset was active to prevent 404 images.
   const currentSettings = await db.select().from(appSettings).where(eq(appSettings.id, 1)).get();
   if (currentSettings && (currentSettings.logo === assetUrl || currentSettings.background === assetUrl)) {
     await db

@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "year-end-lucky-draw",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "year-end-lucky-draw-db",
+      "database_id": "0f7a056f-11e7-4ba1-860c-0a91a22e8cb7",
+      "migrations_dir": "drizzle"
+    }
+  ]
+}
